@@ -528,3 +528,101 @@ A log line per fault: seed, fault, start time, end time, and the invariant resul
 A health wait before the next fault.
 Faults for NATS and Postgres restarts, and for hung instruments.
 A non-zero exit when an invariant fails.
+
+>given each instrument state give a matrix for interface
+The matrix below covers each instrument state against the interface calls a driver can make. The rows follow the code in instrument.go: Run checks only the busy flag and never looks at the job ID.
+
+Matrix 1: Run(new job)
+State	Busy	Result of Run	State after the call	Ledger
+Idle	false	Starts the job; returns when it ends	Running, then a terminal state	running written first, then the terminal entry
+Running	true	ErrBusy immediately	Unchanged	Nothing written
+Hung-busy	true	ErrBusy immediately	Unchanged	Nothing written
+Completed	false	Starts the job, like Idle	Running, then a terminal state	New entry
+Failed	false	Starts the job, like Idle	Running, then a terminal state	New entry
+Hung	false	Starts the job, like Idle	Running, then a terminal state	New entry
+Restarted (ledger had running)	false	Starts the job, like Idle	Running, then a terminal state	Old running already rewritten as hung on load
+Idle, ledger write fails	false	Returns an error; nothing ran	Idle	Nothing written
+Matrix 2: Run with a job ID already used
+The instrument doesn't check job IDs, so the answer is the same as Matrix 1 for every state where it's idle.
+
+State	Busy	Result of Run	Physical execution?	Ledger
+Idle, after completed for this JobID	false	Runs again; returns a new outcome	Yes	New entry with a higher attempt count
+Idle, after failed for this JobID	false	Runs again, with a new fault roll	Yes	New entry
+Idle, after hung for this JobID	false	Runs again	Yes	New entry
+Running or Hung-busy for this JobID	true	ErrBusy	No	Nothing
+This is the duplicate-work defect: the driver has to check Status() before calling Run.
+
+Matrix 3: Status() by state
+State	busy	current_job_id	Latest entry in executions	Use it to decide
+Idle	false	""	Terminal (completed, failed, or hung), or none	Whether a job already reached an end
+Running	true	This job's ID	running, no end time	The job is in progress; don't start it again
+Hung-busy	true	This job's ID	running, no end time	Same as Running, but it may never finish
+Completed	false	""	completed with data_sha256 if data	Report the stored outcome
+Failed	false	""	failed with the error and retryable setting	Report the stored outcome
+Hung	false	""	hung with "instrument hung"	Report unknown or failed, depending on policy
+Restarted	false	""	hung with "instrument restarted during the job"	The job's outcome is unknown; the physical work may have finished
+Matrix 4: Run when the caller's context ends
+State when the context ends	Run returns	Instrument afterwards
+Idle, before the call starts	Context error, if the context was already done	Unchanged; nothing ran
+Running	ctx.Err()	Keeps running to its end, then Idle; the ledger gets its terminal entry
+Hung-busy	ctx.Err()	Stays busy until HANG_DURATION, then Idle; ledger gets hung
+A ctx.Err() result therefore means "unknown outcome", not "failed".
+
+Matrix 5: Run result types by outcome
+Outcome from the state machine	Outcome.Error	Outcome.Retryable	Outcome.Data	Error return
+Completed	""	unused	Plate reader only; nil otherwise	nil
+Failed	set	FAILURES_RETRYABLE	nil	nil
+Hung	never returned	never returned	never returned	Only when the context ends
+Busy	never returned	never returned	never returned	ErrBusy
+Ledger error	never returned	never returned	never returned	Ledger error
+Context ended	never returned	never returned	never returned	ctx.Err()
+Rows where the state can't produce a result are marked "never returned"; the driver must not rely on them.
+
+What the driver should do with each row
+Use Status() before Run. If the job ID is completed or failed in executions, report that and don't call Run.
+Treat ErrBusy as "not started". Don't ack the command, and retry after a delay.
+Treat ctx.Err() as "unknown". Don't report failed; leave the command unacked until the status is known.
+Give Run a deadline. A hung instrument never returns, so the only way out is the context.
+Map Outcome.Retryable straight through. It's the instrument's own view, not the driver's.
+
+>given each driver state give a matrix for interface
+The driver has two kinds of state: the process states from startup to shutdown, and the states of each command as it moves through Serve. I'll give a matrix for each. The skeleton's Serve is still a TODO, so the intended columns are marked. Nothing in these tables happens in the current code yet.
+
+Matrix 1: process states against the interfaces
+Process state	Instrument (Run, Status)	NATS	Object storage	Process effect
+Config	Not built yet	Not connected	Not connected	Exit 1 on a missing or bad variable
+Instrument ready	New loads the ledger; Status works; :7000 serves	Not connected	Not connected	Exit 1 if the ledger can't be read
+Connected	Ready	Connected; reconnects on its own	Ready	Exit 1 if the first connection fails
+Serving, idle	Ready	Waiting for commands on lab.command.<device>	Ready	Runs until the context ends; Serve returning early exits 1
+Serving, job in flight	Busy: Run is blocked	Command fetched, not acked	Idle until a result needs storing	Same as above
+Stopping	Keeps working on in-flight physical work	No new fetches; in-flight command stays unacked	Any pending Put is cut off by the context	Exit 0 after the log line
+Matrix 2: command states against the interfaces
+Command state	NATS: fetch and ack	Instrument: Status and Run	Object storage: Put	NATS: result publish	Record outcome
+Fetched, not valid JSON or missing a field	Ack and drop	Not called	Not called	Not published	None; the executor's step stays running until a result arrives
+Fetched, another device's command	Ack and ignore	Not called	Not called	Not published	None
+Fetched, ours, Status shows the job already completed	Ack after publishing the stored outcome	Status only; Run not called	Not called	Publish the stored outcome	completed
+Fetched, ours, Status shows the job already failed or hung	Ack after publishing	Status only	Not called	Publish the stored outcome	failed or unknown, per policy
+Fetched, ours, not in the ledger	Not acked until done	Run, with a deadline	Only if the job produced data	Only after the outcome is known	Per outcome below
+Run returns ErrBusy	Not acked; retry after a delay	Busy; nothing ran	Not called	Not published	None yet
+Run returns ctx.Err()	Not acked; redelivered after AckWait	Instrument still working	Not called	Not published	Unknown; do not report failure
+Run completes, no data	Ack after publishing	Completed	Not called	Publish completed	completed
+Run completes with data, Put succeeds	Ack after publishing	Completed	Stored	Publish completed with data_ref	completed with data_ref
+Run completes with data, Put fails	Not acked	Completed	Failed	Not published	Unknown until the job is retried or its ledger entry is read
+Run fails, Retryable set	Ack after publishing	Failed	Not called	Publish failed with retryable	pending (retry)
+Run fails, not retryable	Ack after publishing	Failed	Not called	Publish failed	failed
+Result publish fails	Not acked	Unchanged	Unchanged	Failed	Unknown: the physical outcome exists but the record doesn't have it
+Matrix 3: interface operations and their rules
+Operation	Called when	Rule for the driver
+Fetch on driver-<device>	Serving, idle	Fetch in batches with a one-second wait; return only when the context ends
+Ack	After the result is published, or for a message that must never be retried	Never ack before the result is published
+Status()	Before every Run	Use it to find out whether this JobID already ran
+Run(ctx, Job)	Only when Status() shows the job hasn't run	Give it a deadline; ErrBusy and ctx.Err() mean different things
+Put(ctx, key, data)	Only when the outcome has data	Key is runs/<run>/steps/<step>/<job>, the same every time
+Publish lab.result.<device>	After the outcome is known and any data is stored	Same JSON for a replay of the same JobID
+Gaps the matrix exposes
+The Status() row is missing from today's code. Without it, every redelivered command runs again.
+A deadline on Run is missing. A hang blocks the driver forever.
+There's no rule for a failed Put or a failed publish. The driver either holds the command unacked and waits, or reports the failure. Pick one.
+The retry row is set by Retryable alone. The driver needs a cap on attempts, or a retryable failure loops.
+
+>review ai/diagrams md instrument and driver for the matrixes and update files

@@ -116,6 +116,52 @@ Two things follow for the driver:
 - Retries of the same step get a new attempt number, so the seeded faults can differ between tries.
 - The ledger and `Status()` contain the data hash, not the measurement bytes. Recovering a completed data-producing job after a lost response needs a separate data recovery strategy.
 
+## Interface matrices
+
+### `Run(ctx, Job)` with a new job ID
+
+| State | Busy | `Run` returns | Afterwards | Ledger |
+| --- | --- | --- | --- | --- |
+| Idle | false | Outcome when the job ends | Terminal state, then Idle | `running`, then the terminal entry |
+| Running | true | `ErrBusy` straight away | Unchanged | Nothing written |
+| Hung-busy | true | `ErrBusy` straight away | Unchanged | Nothing written |
+| Completed, Failed, or Hung | false | Runs the job, as from Idle | Terminal state, then Idle | New entry |
+| Restarted (ledger had `running`) | false | Runs the job, as from Idle | Terminal state, then Idle | Old `running` already rewritten as `hung` |
+| Idle, initial ledger write fails | false | Error; nothing ran | Idle | Nothing written |
+
+### `Run(ctx, Job)` with a job ID already used
+
+The instrument does not check job IDs. A reused ID is treated as a new job whenever the instrument is idle.
+
+| State | Busy | `Run` | Physical execution | Ledger |
+| --- | --- | --- | --- | --- |
+| Idle, after `completed`, `failed`, or `hung` for this JobID | false | Runs again | **Yes** | New entry with a higher attempt number |
+| Running or Hung-busy for this JobID | true | `ErrBusy` | No | Nothing |
+
+The driver must check `Status()` before calling `Run`.
+
+### `Status()` by state
+
+| State | `busy` | `current_job_id` | Latest execution | Driver use |
+| --- | --- | --- | --- | --- |
+| Idle | false | `""` | Terminal entry, or none | A listed JobID has already reached an end |
+| Running | true | This job | `running`, no end time | In progress; do not start it again |
+| Hung-busy | true | This job | `running`, no end time | As Running, but it may never finish |
+| Completed | false | `""` | `completed`, with `data_sha256` if it produced data | Report the stored outcome. The data bytes are not here. |
+| Failed | false | `""` | `failed`, with the error and `retryable` | Report the stored outcome |
+| Hung | false | `""` | `hung`, "instrument hung" | Unknown or failed, per policy |
+| Restarted | false | `""` | `hung`, "instrument restarted during the job" | Outcome unknown; the physical work may have finished |
+
+### `Run(ctx, Job)` when the context ends
+
+| State when the call is made, or when the context ends | `Run` returns | Afterwards |
+| --- | --- | --- |
+| Idle, context already done | `ctx.Err()` | **The job still starts.** The ledger gets `running`, and the instrument is busy until the job ends. `Run` does not check the context first. |
+| Running | `ctx.Err()` | Keeps working to its end, then Idle; the ledger gets the terminal entry |
+| Hung-busy | `ctx.Err()` | Busy until `HANG_DURATION`, then Idle; the ledger gets `hung` |
+
+A `ctx.Err()` result always means "unknown outcome". Passing an already-cancelled context to `Run` does not prevent the physical job from starting.
+
 ## What is not the driver's to decide
 
 - Whether a job fails or hangs. That's decided from the seed, the device, the step, and the attempt count.
