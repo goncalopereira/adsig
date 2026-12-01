@@ -69,6 +69,19 @@ stateDiagram-v2
 
 If the caller's context ends in Running or Hung-busy, `Run` returns `ctx.Err()` but the physical work continues. On restart, `loadLedger` marks any persisted `running` entry `hung` with the error "instrument restarted during the job". If writing a terminal outcome fails, the instrument logs the error and `Status()` has the terminal state, but the ledger file may still show `running`.
 
+## Happy path sequence
+
+One job, no faults (`FAIL_PCT=0`, `HANG_PCT=0`). `scripts/acceptance.sh` reads these states from `/status` on ports 7101–7103.
+
+| # | State | `busy` | `current_job_id` | Latest ledger entry | Trigger |
+| --- | --- | --- | --- | --- | --- |
+| 0 | Idle | false | `""` | none, or the last terminal entry | Start, or previous job finished |
+| 1 | Running | true | `<job>` | `running`, no end time | `Run` writes the entry before work starts |
+| 2 | Completed | false | `""` | `completed`; plus `data_sha256` for the plate reader | `STEP_DURATION` passes; `Run` returns `Outcome{Error: ""}, nil` |
+| 3 | Idle | false | `""` | the `completed` entry | Ready for the next job |
+
+While Running, a second `Run` returns `ErrBusy` and writes nothing. For the plate reader, the driver uploads the bytes to `runs/<run>/steps/<step>/<job>` after state 2; `/status` holds only the hash.
+
 ## Types and configuration
 
 | Type | Purpose |

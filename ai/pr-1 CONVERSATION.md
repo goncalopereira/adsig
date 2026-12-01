@@ -626,3 +626,24 @@ There's no rule for a failed Put or a failed publish. The driver either holds th
 The retry row is set by Retryable alone. The driver needs a cap on attempts, or a retryable failure loops.
 
 >review ai/diagrams md instrument and driver for the matrixes and update files
+
+>given ai/diagrams and scripts/acceptance.sh happy path
+
+show me a sequence of instrument states
+On the happy path (FAIL_PCT=0, HANG_PCT=0), each instrument goes through the same short cycle per job. This is taken from ai/diagrams/instrument.md; I did not check it against the Go code.
+
+#	State	busy	current_job_id	Latest ledger entry	What happens
+0	Idle	false	""	none, or the last terminal entry	Ready for a job
+1	Running	true	<job>	running, no end time	Run writes the ledger entry before any work starts. Duplicate Run calls get ErrBusy.
+2	Completed	false	""	completed, plus data_sha256 on the plate reader	After STEP_DURATION (default 2s), Run returns Outcome{Error: ""}, nil. The driver then uploads data if needed and publishes.
+3	Idle	false	""	the completed entry	Ready for the next job
+For a plate reader, the completed entry carries data_sha256. The measurement bytes are not in /status. The driver uploads them to s3://…/runs/<run>/steps/<step>/<job>, and scripts/acceptance.sh check 7 later re-fetches that object and compares its hash.
+
+The script reads these states from /status on ports 7101–7103. Its checks then need the ledger to show:
+
+every step completed on its instrument
+no step run twice (one execution per step_name)
+overlapping start/end offsets for steps on different devices
+One caveat: ai/diagrams/driver.md says Serve is still a TODO and executor.md says Start and the dispatch loop are TODOs. Today this sequence is the designed behavior, and the script would fail at the "nothing ran" check until those are implemented.
+
+>update ai/diagrams md
