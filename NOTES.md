@@ -41,4 +41,10 @@ executor:
 * schema represents a run record, served from executor /graphql same port
 * user reads the record through schema, tools also use it to start run and follow state
 
+Adapter Serve	// TODO
+Executor Service Start //TODO
+Executor service StartRun //TODO
+CancelRun	// TODO
 
+First clean domain is adapter, can be unit tested to run command on instrument
+Starting with happy path and adding instrument edge cases from interface

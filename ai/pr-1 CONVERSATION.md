@@ -1,0 +1,465 @@
+> high level of domains diagram of files / fixed files / TODO
+The skeleton's files fall into four groups: yours to change, given, fixed, and unlisted. Only the four TODOs are the explicit gaps.
+
+                       ┌──────────────── EXECUTOR (yours) ─────────────────┐
+HTTP / GraphQL ──────► │ services/executor/                                 │
+(api.go GIVEN,         │  service.go   [YOURS] TODO x2 (Start, StartRun)    │
+ models.go GIVEN)      │               TODO x1 (CancelRun)                  │
+                       │  scheduler.go [GIVEN]  NextSteps (pure, working)   │
+                       │  workflow.go  [unlisted] loads config/workflows    │
+                       │  main.go, Dockerfile [unlisted]                    │
+                       └──────┬───────────────────────────────┬─────────────┘
+                              │ SQL                           │ NATS (JetStream)
+                              ▼                               ▼
+                    db/init.sql [YOURS]        LAB_COMMANDS lab.command.>
+                    (starting point)           LAB_RESULTS  lab.result.>
+                                                              │
+                       ┌──────────────── DRIVER (yours) ──────┴─────────────┐
+                       │ services/driver/                                    │
+                       │  adapter.go   [YOURS] TODO x1 (Serve)               │
+                       │  main.go, Dockerfile [unlisted]                     │
+                       │  instrument/instrument.go [FIXED]                   │
+                       │    Run, Status, ledger  ── do not change            │
+                       └──────────────────────────┬──────────────────────────┘
+                                                  │ ledger (physical truth)
+                       ┌──────────────── SHARED / GIVEN ─────────────────────┐
+                       │ services/common/storage/storage.go [GIVEN]          │
+                       │   S3 put/get used for plate-reader data             │
+                       │ examples/ [GIVEN]  core and JetStream demos         │
+                       │ scripts/acceptance.sh [GIVEN]                       │
+                       │ scripts/chaos.sh      [GIVEN]                       │
+                       └─────────────────────────────────────────────────────┘
+                       ┌──────────────── PROJECT FILES ──────────────────────┐
+                       │ README.md [GIVEN]    config/workflows.yaml [GIVEN]  │
+                       │ docker-compose.yml, .dockerignore, go.mod [GIVEN]   │
+                       └─────────────────────────────────────────────────────┘
+Fixed files
+File	Status	Why
+services/driver/instrument/instrument.go	FIXED	The physical instrument. The README says not to change it.
+services/executor/api.go	Fixed contract	Its paths and responses are what acceptance checks use.
+services/executor/models.go	Fixed contract	RunView and StepView JSON names and status values are checked.
+
+> instrument diagram and boundaries/interfaces
+
+I'll read the rest of instrument.go so the diagram matches what the code does.
+
+The instrument is a fixed boundary: the driver talks to it only through a small Go interface, and checks read its ledger and status directly. The diagram below shows those boundaries, and the tables show what each call can and can't tell the driver.
+
+                    ┌─────────────── DRIVER (yours) ───────────────┐
+NATS commands ────► │ adapter.go: Serve                             │
+                    │   calls only the instrument API below         │
+                    └──────┬───────────────────────────────┬────────┘
+                           │ Go calls (the interface)      │ publishes results
+                           ▼                               ▼
+   ┌──────────────── INSTRUMENT (fixed) ─────────────┐   NATS lab.result.<device>
+   │ instrument.go                                    │
+   │   Run(ctx, Job) (Outcome, error)                 │
+   │   Status() Status                                │
+   │   DeviceID() / Duration() / FailuresRetryable()  │
+   │   ProducesData()                                 │
+   │                                                  │
+   │   ledger  <device>.jsonl  ──► physical truth     │
+   │   HTTP :710x /status      ──► checks only        │
+   │   CHAOS_SEED, FAIL_PCT, HANG_PCT, HANG_DURATION  │
+   └──────────────────────────────────────────────────┘
+Nothing else touches the instrument. Its only outward channels are the ledger file and the /status side channel, and the checks use those, not your code.
+
+Interface the driver may use
+Call	Returns	Meaning
+Run(ctx, Job{JobID, RunID, StepName})	Outcome, error	Does one job and returns when it ends
+Status()	Status	What it's doing now, and every execution in the ledger
+DeviceID()	string	Used to name subjects and the durable consumer
+Duration(), FailuresRetryable(), ProducesData()	config	What kind of device this is
+Outcome holds JobID, Error, Retryable, and Data. Data is set only for the plate reader and only on success. It's a 96-well CSV that depends only on the job ID, and its SHA-256 goes in the ledger.
+
+Run's states, and what the driver should conclude
+Situation	What Run returns	What it means	What the driver can conclude
+Job completes	Outcome{Error: ""}, nil	Ledger has completed	Safe to publish completed
+Instrument fails	Outcome{Error, Retryable}, nil	Ledger has failed; Retryable is the instrument's view	Publish failed with retryable
+Instrument busy	ErrBusy, error	Nothing ran	Nothing physical happened; safe to retry later
+Ledger can't be written	error	Nothing ran	Nothing physical happened
+Context ends first	ctx.Err(), error	Work may still be running	Unknown outcome. Not a failure.
+Job hangs	never returns	Ledger later shows hung after HANG_DURATION	Blocked until context ends; no result is ever sent
+Two things follow for the driver:
+
+The current code maps every runErr to failed, non-retryable. That's wrong for two rows: a context end means the work may still be running, and ErrBusy or a ledger error means nothing ran. They need different handling.
+A hung Run never returns on its own. The driver has to supply a context with a deadline, or it will block forever.
+Ledger and restart behaviour
+Each execution is written to the ledger before any physical work starts. So a ledger entry exists for every start, and nothing runs without one.
+On restart, the instrument rewrites any running entry as hung with the error "instrument restarted during the job". The driver is not told this; it can only see it through Status().
+Retries of the same step get a new attempt number, so the seeded faults can differ between tries.
+What is not the driver's to decide
+Whether a job fails or hangs. That's decided from the seed, the device, the step, and the attempt count.
+The data. The plate reader's output depends only on the job ID, so the driver can't influence what's stored, only whether it's stored.
+Whether a run is physically done. The ledger decides, and the record must agree with it.
+
+>driver diagram and boundaries/interfaces
+
+I'll read the driver's main.go first, so the lifecycle in the diagram is accurate.
+
+The driver is the adapter between NATS, the instrument, and object storage. main.go owns the process, adapter.go owns the message handling, and the diagram below shows where each boundary sits.
+
+                  ┌──────────── DRIVER PROCESS (one per device) ────────────┐
+                  │ main.go  [unlisted]                                     │
+                  │  - reads env: WORKER_ID, NATS_URL, S3_*, FAIL/HANG_PCT  │
+                  │  - builds Instrument, starts :7000 /status              │
+                  │  - connects NATS, traps SIGINT/SIGTERM                  │
+                  │  - calls Serve(ctx, inst, nc, st) ── must run until ctx │
+                  │                                                         │
+                  │ adapter.go: Serve  [YOURS]                              │
+                  └───┬─────────────────────┬──────────────────────┬────────┘
+                      │ NATS                │ Go calls              │ Go calls
+                      ▼                     ▼                       ▼
+  LAB_COMMANDS   lab.command.<device>   instrument.Run / Status   storage.Put
+  (work queue)   consume + ack          (fixed, see its doc)      s3://bucket/key
+  LAB_RESULTS    lab.result.<device>    ledger on disk, not read  (bucket made by
+  (limits)       publish                by the driver              the executor)
+Interfaces the driver uses
+Boundary	Direction	Contract
+Serve(ctx, inst, nc, st) error	main.go → adapter.go	Must run until ctx ends. Returning nil or an error other than context.Canceled exits the process with log.Fatalf.
+NATS command	executor → driver	Subject lab.command.<device>, JSON JobCommand. Consume with explicit ack.
+NATS result	driver → executor	Subject lab.result.<device>, JSON JobResult. Publish before acking the command.
+instrument.Run(ctx, Job)	driver → instrument	Outcome and error semantics as in the instrument doc.
+storage.Put(ctx, key, data)	driver → S3	Returns s3://bucket/key. Every call has a 5s timeout and can fail.
+/status on :7000	checks → driver	Read-only; not part of the driver's logic.
+What the process gives you, and what you must not assume
+Configuration is environment-only. Missing WORKER_ID, NATS_URL, S3_ENDPOINT, or S3_BUCKET exits at start. FAIL_PCT + HANG_PCT above 100 exits.
+Shutdown is by context. SIGTERM cancels ctx, and Serve must return ctx.Err(). If a job is in flight, inst.Run returns ctx.Err(), but the instrument keeps working, and the command is not acked, so it will be redelivered after a restart.
+The bucket is not the driver's job. The executor creates it at startup (EnsureBucket). The driver assumes it exists. If the executor hasn't started, uploads fail.
+The ledger is not the driver's input. The driver should use Status() to decide whether a job already ran; it shouldn't read the ledger file.
+Boundary questions to decide and write down
+Who creates the streams? The executor's Start and the driver's Serve both use CreateOrUpdateStream for the same names. If their configurations differ, one will update the other's stream. Pick one owner; the driver should only consume.
+What does a redelivered command do? Today it runs the job again physically, because nothing checks the ledger. That's the top defect in the review queue.
+What is "unknown outcome" for the driver? ctx ending, ErrBusy, and ledger errors all come back as runErr, but they mean different things (work may be running, nothing ran, nothing ran). The driver should keep them apart.
+What happens if the store is down? The plate reader's data upload fails. The command must not be acked and the result must not say completed with a data_ref. Decide whether that case is retried or reported as failed.
+
+>do we already have instrument types and config
+Yes. The instrument already has its types and config, and they're all in fixed code. There's one gap, which is the message types.
+
+Instrument types (in instrument/instrument.go, fixed)
+Type	Purpose
+Job	JobID, RunID, StepName: input to Run
+Outcome	JobID, Error, Retryable, Data: what Run returns
+Execution	One ledger entry: IDs, start and finish times, outcome, error, data_sha256
+Status	DeviceID, Busy, CurrentJobID, Executions: what Status() returns
+Config	Everything the instrument needs: device ID, durations, fail and hang percentages, retryability, data, seed, ledger directory
+Instrument	The thing you call: Run, Status, and the getters
+Constants cover the outcome strings: running, completed, failed, hung. ErrBusy is the busy error.
+
+Config (no config file for the driver)
+The driver builds instrument.Config from environment variables in main.go:
+
+Config field	Environment variable	Default
+DeviceID	WORKER_ID	required
+Duration	STEP_DURATION	2s
+FailPct	FAIL_PCT	0
+HangPct	HANG_PCT	0
+HangDuration	HANG_DURATION	30s
+FailuresRetryable	FAILURES_RETRYABLE	true
+ProducesData	PRODUCES_DATA	false
+Seed	CHAOS_SEED	"0"
+LedgerDir	LEDGER_DIR	/ledger
+docker-compose.yml sets these per device. The plate reader sets PRODUCES_DATA=true; the other two set it to false.
+
+The executor's workflow definition is separate: config/workflows.yaml, loaded by workflow.go.
+
+The one type you don't have yet
+The message types are defined twice, once in the executor and once in the driver:
+
+JobCommand and JobResult in services/executor/service.go
+JobCommand and JobResult in services/driver/adapter.go
+They have the same fields today, and the same JSON contract is what the two sides share. Nothing enforces that they stay the same. Options:
+
+Add a small shared package, for example services/common/jobs, that both import. This is the cleanest, and it's allowed because services/common/ already exists.
+Keep the duplicates and add a test that round-trips each type through the other's JSON.
+
+>show instrument lifecycle with each state
+The instrument has five states. Two of them, "Hung-busy" and "Hung", are separate because the instrument stays busy while it's hung, but the caller still gets no result. The diagram comes from the Run, work, finish, and loadLedger functions in instrument.go.
+
+                 Run() while busy
+          ┌──────────────────────────┐
+          ▼                          │
+     ┌─────────┐   Run() ok        ┌─┴────────┐
+     │  IDLE   │ ────────────────► │ RUNNING  │  busy=true, ledger: running
+     │busy=false│                  └─┬──┬──┬──┘
+     └─────────┘                     │  │  │
+          ▲  ledger write fails      │  │  │ roll = hung
+          │  (Run returns error;     │  │  ▼
+          │   nothing ran)           │  │ ┌──────────────┐
+          │                          │  │ │ HUNG-BUSY    │ busy=true, no reply
+          │                          │  │ └──────┬───────┘
+          │                          │  │        │ after HANG_DURATION
+          │                          │  │        ▼
+          │  roll = completed        │  │ ┌──────────────┐
+          │ ┌────────────────────────┘  │ │ HUNG         │ busy=false, ledger: hung
+          │ ▼                           │ └──────┬───────┘
+          │ ┌──────────────┐            │        │
+          │ │ COMPLETED    │ busy=false │        │
+          │ │ ledger: completed         │        │
+          │ └──────┬───────┘            │        │
+          │        │                    │        │
+          │        └────────────────────┼────────┴──► back to IDLE
+          │                             │
+          │  roll = failed              │
+          │ ┌──────────────┐            │
+          │ │ FAILED       │ busy=false │
+          │ │ ledger: failed            │
+          │ └──────┬───────┘            │
+          └────────┴────────────────────┘
+States
+State	busy	Ledger outcome	What Run returns to the caller	Notes
+Idle	false	none, or the last terminal entry	Accepts a new job	Start point after a clean start
+Running	true	running, written before any work	Waits; returns when the job ends or the caller's context ends	Decided at start by the seed roll
+Completed	false	completed	Outcome{Data} with nil error	Data only for the plate reader; its SHA-256 is in the ledger
+Failed	false	failed	Outcome{Error, Retryable} with nil error	Retryable is set from FAILURES_RETRYABLE
+Hung-busy	true	running	Nothing; the caller waits until its context ends	The instrument is busy for HANG_DURATION (default 30s); no reply is ever sent
+Hung	false	hung ("instrument hung")	Nothing	After this the instrument is idle again, but the caller was never told
+Transitions
+From	Event	To	Side effects
+Idle	Run called	Running	Ledger entry written first; if the write fails, the state stays Idle and Run returns an error
+Idle or Running (busy)	Run called while busy	unchanged	Returns ErrBusy straight away; nothing written
+Running	Duration passes, roll = completed	Completed	Measures data if PRODUCES_DATA; ledger updated; reply sent
+Running	Duration passes, roll = failed	Failed	Ledger updated; reply sent
+Running	roll = hung	Hung-busy	Sleeps HANG_DURATION; no reply is sent
+Hung-busy	HANG_DURATION passes	Hung, then Idle	Ledger updated; busy cleared
+Running or Hung-busy	caller's context ends	unchanged	Run returns ctx.Err(); the instrument keeps working to its end state
+Any running state	process restarts	Hung (on load)	loadLedger rewrites each running entry as hung with "instrument restarted during the job"
+What this means for the driver
+A hang is invisible to the caller. Nothing ever comes back from a hung Run. The driver needs a deadline, and that deadline is the only thing that ends the wait.
+A context end doesn't stop the instrument. When the driver gives up, the instrument is still Running or Hung-busy. Calls made during that time get ErrBusy, so the driver must treat ErrBusy as "not yet", not as "failed".
+After a restart the driver knows nothing. The instrument marks the old execution hung, but the driver's command is redelivered from NATS and nothing tells the driver the job already ran. Status() is the only place that shows it.
+Retries get new fault rolls. The attempt number counts earlier executions for the same run and step, so the same step can fail, then complete.
+
+>show driver lifecycle with each state
+The driver has two lifecycles: the process (started, serving, shut down) and each command it handles. The skeleton's Serve is still a TODO that only waits for shutdown, so the states below show the intended behaviour, with the current state marked.
+
+Process lifecycle
+ [Start] ──► [Config] ──► [Instrument] ──► [Connect] ──► [Serving] ──► [Stopping] ──► [Stopped]
+              │ bad env     │ bad ledger     │ no NATS       │ Serve returns         │
+              ▼             ▼                ▼               │ error or nil          │
+           [Exit 1]      [Exit 1]        [Exit 1]           ▼                       │
+                                                       [Exit 1]                     │
+                                                                                    ▼
+                                                                                   exit 0
+State	What happens	Exit if it fails
+Config	Reads WORKER_ID, NATS_URL, S3_*, the fault percentages, and durations	Yes: log.Fatalf on any missing or bad value
+Instrument	instrument.New loads the ledger, rewrites stale running entries as hung, and ServeStatus opens :7000	Yes: on a bad ledger
+Connect	nats.Connect with unlimited reconnects, one second apart	Yes: on the first connection failure. Later drops are handled by the NATS client.
+Serving	Serve runs until the context ends	Yes, if Serve returns nil or an error other than context.Canceled. A normal shutdown returns ctx.Err().
+Stopping	SIGINT or SIGTERM cancels the context; the process logs "shutting down"	No
+Stopped	Process exits, closing the NATS connection	No
+As built today: Config, Instrument, and Connect work. Serve is the TODO: it logs "nothing connects this instrument" and waits for ctx.Done(). So the process reaches Serving and never consumes a command.
+
+Command lifecycle (what Serve must do)
+ Queued ──fetch──► Fetched ──► Valid? ──no──► Dropped (ack)
+   ▲                  │
+   │                 yes
+   │                  ▼
+   │               Ours? ──no──► Ignored (ack)
+   │                  │
+   │                 yes
+   │                  ▼
+   │               Running ──────────────► Outcome ─┬─ completed ─► Stored? ─┬─ yes ─► Reported
+   │                  │ ctx ends                   │                        │
+   │                  ▼                            │                        └─ store fails ─► Queued (no ack)
+   │             Unknown (no ack) ─────────────────┼─ failed ───────────────► Reported (no ack yet)
+   │                  │ AckWait passes             │
+   └──────────────────┘ redelivered                └─ ErrBusy / ledger error ► Queued (no ack)
+State	Entered when	Leaves when	Ack?
+Queued	Command is in LAB_COMMANDS, not acked	Fetched, or AckWait passes	No
+Fetched	Consumer returns the message	JSON parses or fails	No
+Dropped	JSON doesn't parse, or a required field is empty	Immediately	Yes: otherwise it loops forever
+Ignored	Command is for another device	Immediately	Yes
+Running	inst.Run called	Run returns, or the context ends	No
+Unknown	Context ended while Running	Redelivery after AckWait	No: the instrument may still be working
+Stored	Completed with data; S3 Put succeeds	Result is published	No
+Reported	Result published	Command acked	Yes, after publish
+Transitions that need decisions
+From	Event	Current contract	Decision needed
+Running	Run returns a hang, nothing else	Blocked forever	Put a deadline on Run and treat expiry as Unknown
+Running	ErrBusy	Not defined yet	Don't ack; wait and retry, since nothing ran
+Stored	Put fails	Don't ack, so it's redelivered and the job runs again	Ledger check first, so a redelivery reports the stored outcome instead of running again
+Reported	Publish fails	Don't ack	Same ledger check
+Unknown	Redelivered	Runs again physically	Ledger check: if the job is already in the ledger, report its outcome without running
+What happens on shutdown
+A SIGTERM during a job cancels the context. Run returns ctx.Err(), the command is not acked, and the instrument keeps working to its own end. After the driver restarts, the command is redelivered, and the ledger check above is what keeps it from running twice.
+
+>update ai/diagrams/instrument and driver md to use mermaid and tables
+
+I'll read the executor's remaining files so the diagram covers the real wiring: main.go, db/init.sql, models.go, and workflow.go.
+
+The executor is the record owner: it holds the run and step state, dispatches commands, and applies results. The diagram shows its interfaces, and the tables give the boundary rules.
+
+   HTTP :5001 (api.go, fixed)               config/workflows.yaml
+   ├─ POST /runs, /start, /cancel           (read once at startup)
+   ├─ GET  /runs, /runs/{id}, /timeline             │
+   └─ /graphql  (yours, not built)                  ▼
+            │                          ┌──────── EXECUTOR (yours) ───────┐
+            ▼                          │ main.go   [unlisted]            │
+   ┌────────────────────┐              │  env, startup order, shutdown   │
+   │ Executor methods   │◄────────────►│ service.go [YOURS]              │
+   │ NewExecutor, Start,│              │  Start, StartRun, CancelRun,    │
+   │ Close, CreateRun,  │              │  GetRun, ListRuns, dispatch     │
+   │ StartRun, CancelRun│              │  + result consumer              │
+   │ GetRun, ListRuns   │              │ scheduler.go [GIVEN]            │
+   └────────────────────┘              │  NextSteps (pure)               │
+                                       └─┬────────────┬──────────────┬───┘
+                                         │ SQL        │ NATS         │ S3
+                                         ▼            ▼              ▼
+                              Postgres executor_db   LAB_COMMANDS   bucket
+                              runs, steps            (publish)      (EnsureBucket
+                              db/init.sql [YOURS]    LAB_RESULTS                   only)
+                                                     (consume)
+Interfaces
+Boundary	Direction	Contract
+HTTP :5001 (mapped to 5002)	clients → executor	api.go is fixed. Paths and responses must not change. Errors map to 404 (not found), 501 (not implemented), and 500 (anything else).
+Executor methods	api.go → service.go	Names and signatures are fixed: NewExecutor, Start, Close, CreateRun, StartRun, CancelRun, GetRun, ListRuns.
+RunView and StepView	executor → clients	Fixed JSON names and status values: pending, running, completed, failed, cancelled.
+Postgres	executor only	Schema is yours; the starting runs and steps tables are in db/init.sql. Only the executor uses it.
+NATS publish	executor → drivers	Subject lab.command.<device>, JSON JobCommand, on LAB_COMMANDS.
+NATS consume	drivers → executor	Subject lab.result.<device>, JSON JobResult, from LAB_RESULTS, with explicit acks.
+S3	executor at startup	EnsureBucket creates the bucket. Drivers write data; the executor only records data_ref.
+scheduler.go	pure function	NextSteps(steps) picks what to start. It does no I/O and keeps no state.
+workflows.yaml	read once	LoadWorkflows validates it at startup; a broken file stops the process.
+Process lifecycle
+State	What happens	Exit if it fails
+Config	Reads DATABASE_URL, NATS_URL, S3_ENDPOINT, S3_BUCKET, and optionally WORKFLOWS_FILE	Yes
+Workflows	LoadWorkflows checks names, duplicates, dependencies, and cycles	Yes
+Database	sql.Open and Ping	Yes
+NATS	nats.Connect with unlimited reconnects	Yes, on the first connection
+Bucket	EnsureBucket	Yes
+Executor start	NewExecutor then Start: streams, result consumer, dispatch loop, recovery of running runs (Start is a TODO)	Yes, if Start returns an error
+Serving	HTTP on :5001 until the context ends	Yes, on a server error
+Stopping	SIGINT or SIGTERM: HTTP shutdown with a 5-second limit, then Close	No
+As built today: all of the startup works, but Start and the dispatch loop are TODOs. Start logs "nothing talks to the drivers yet" and returns, so the executor serves requests and never dispatches a step.
+
+Ownership of state
+State	Owner	Who may change it
+Run status (pending, running, completed, failed, cancelled)	Executor, in Postgres	StartRun, CancelRun, result handling
+Step status	Executor, in Postgres	Dispatch (pending to running) and result handling (running to a terminal state)
+Step data_ref	Executor	Only from a result that carries one
+Physical truth	The instrument's ledger	Only the instrument
+Measurement data	Object storage	Only the driver, when it stores data
+Two rules follow from this table:
+
+A result may only change a step that is running. That's the duplicate-result guard, and it belongs in the executor's update, not in the driver.
+Cancelled and finished runs take no further changes. A late result for a cancelled run is ignored by the record, even if the instrument finished the work.
+Boundary decisions to write down
+Stream creation. The executor creates LAB_COMMANDS and LAB_RESULTS; the driver should only consume. This is the same question as in the driver section.
+Dispatch order. Mark running then publish, or publish then mark. Each choice leaves a different stuck state if the process dies between the two.
+Recovery. On startup, running steps have to be reconciled with the instruments, not just re-dispatched, or a step that's already running will run twice.
+Partial failure. A failed step currently fails the run, while other devices keep working. Decide whether the run waits for in-flight steps before it's marked failed.
+Where the schema lives. db/init.sql is a starting point. If you need a job or attempt table for dedupe and retries, add it there.
+
+>show instrument lifecycle with each state
+The instrument has five states. Two of them, "Hung-busy" and "Hung", are separate because the instrument stays busy while it's hung, but the caller still gets no result. The diagram comes from the Run, work, finish, and loadLedger functions in instrument.go.
+
+                 Run() while busy
+          ┌──────────────────────────┐
+          ▼                          │
+     ┌─────────┐   Run() ok        ┌─┴────────┐
+     │  IDLE   │ ────────────────► │ RUNNING  │  busy=true, ledger: running
+     │busy=false│                  └─┬──┬──┬──┘
+     └─────────┘                     │  │  │
+          ▲  ledger write fails      │  │  │ roll = hung
+          │  (Run returns error;     │  │  ▼
+          │   nothing ran)           │  │ ┌──────────────┐
+          │                          │  │ │ HUNG-BUSY    │ busy=true, no reply
+          │                          │  │ └──────┬───────┘
+          │                          │  │        │ after HANG_DURATION
+          │                          │  │        ▼
+          │  roll = completed        │  │ ┌──────────────┐
+          │ ┌────────────────────────┘  │ │ HUNG         │ busy=false, ledger: hung
+          │ ▼                           │ └──────┬───────┘
+          │ ┌──────────────┐            │        │
+          │ │ COMPLETED    │ busy=false │        │
+          │ │ ledger: completed         │        │
+          │ └──────┬───────┘            │        │
+          │        │                    │        │
+          │        └────────────────────┼────────┴──► back to IDLE
+          │                             │
+          │  roll = failed              │
+          │ ┌──────────────┐            │
+          │ │ FAILED       │ busy=false │
+          │ │ ledger: failed            │
+          │ └──────┬───────┘            │
+          └────────┴────────────────────┘
+States
+State	busy	Ledger outcome	What Run returns to the caller	Notes
+Idle	false	none, or the last terminal entry	Accepts a new job	Start point after a clean start
+Running	true	running, written before any work	Waits; returns when the job ends or the caller's context ends	Decided at start by the seed roll
+Completed	false	completed	Outcome{Data} with nil error	Data only for the plate reader; its SHA-256 is in the ledger
+Failed	false	failed	Outcome{Error, Retryable} with nil error	Retryable is set from FAILURES_RETRYABLE
+Hung-busy	true	running	Nothing; the caller waits until its context ends	The instrument is busy for HANG_DURATION (default 30s); no reply is ever sent
+Hung	false	hung ("instrument hung")	Nothing	After this the instrument is idle again, but the caller was never told
+Transitions
+From	Event	To	Side effects
+Idle	Run called	Running	Ledger entry written first; if the write fails, the state stays Idle and Run returns an error
+Idle or Running (busy)	Run called while busy	unchanged	Returns ErrBusy straight away; nothing written
+Running	Duration passes, roll = completed	Completed	Measures data if PRODUCES_DATA; ledger updated; reply sent
+Running	Duration passes, roll = failed	Failed	Ledger updated; reply sent
+Running	roll = hung	Hung-busy	Sleeps HANG_DURATION; no reply is sent
+Hung-busy	HANG_DURATION passes	Hung, then Idle	Ledger updated; busy cleared
+Running or Hung-busy	caller's context ends	unchanged	Run returns ctx.Err(); the instrument keeps working to its end state
+Any running state	process restarts	Hung (on load)	loadLedger rewrites each running entry as hung with "instrument restarted during the job"
+What this means for the driver
+A hang is invisible to the caller. Nothing ever comes back from a hung Run. The driver needs a deadline, and that deadline is the only thing that ends the wait.
+A context end doesn't stop the instrument. When the driver gives up, the instrument is still Running or Hung-busy. Calls made during that time get ErrBusy, so the driver must treat ErrBusy as "not yet", not as "failed".
+After a restart the driver knows nothing. The instrument marks the old execution hung, but the driver's command is redelivered from NATS and nothing tells the driver the job already ran. Status() is the only place that shows it.
+Retries get new fault rolls. The attempt number counts earlier executions for the same run and step, so the same step can fail, then complete.
+
+>show driver lifecycle with each state
+The driver has two lifecycles: the process (started, serving, shut down) and each command it handles. The skeleton's Serve is still a TODO that only waits for shutdown, so the states below show the intended behaviour, with the current state marked.
+
+Process lifecycle
+ [Start] ──► [Config] ──► [Instrument] ──► [Connect] ──► [Serving] ──► [Stopping] ──► [Stopped]
+              │ bad env     │ bad ledger     │ no NATS       │ Serve returns         │
+              ▼             ▼                ▼               │ error or nil          │
+           [Exit 1]      [Exit 1]        [Exit 1]           ▼                       │
+                                                       [Exit 1]                     │
+                                                                                    ▼
+                                                                                   exit 0
+State	What happens	Exit if it fails
+Config	Reads WORKER_ID, NATS_URL, S3_*, the fault percentages, and durations	Yes: log.Fatalf on any missing or bad value
+Instrument	instrument.New loads the ledger, rewrites stale running entries as hung, and ServeStatus opens :7000	Yes: on a bad ledger
+Connect	nats.Connect with unlimited reconnects, one second apart	Yes: on the first connection failure. Later drops are handled by the NATS client.
+Serving	Serve runs until the context ends	Yes, if Serve returns nil or an error other than context.Canceled. A normal shutdown returns ctx.Err().
+Stopping	SIGINT or SIGTERM cancels the context; the process logs "shutting down"	No
+Stopped	Process exits, closing the NATS connection	No
+As built today: Config, Instrument, and Connect work. Serve is the TODO: it logs "nothing connects this instrument" and waits for ctx.Done(). So the process reaches Serving and never consumes a command.
+
+Command lifecycle (what Serve must do)
+ Queued ──fetch──► Fetched ──► Valid? ──no──► Dropped (ack)
+   ▲                  │
+   │                 yes
+   │                  ▼
+   │               Ours? ──no──► Ignored (ack)
+   │                  │
+   │                 yes
+   │                  ▼
+   │               Running ──────────────► Outcome ─┬─ completed ─► Stored? ─┬─ yes ─► Reported
+   │                  │ ctx ends                   │                        │
+   │                  ▼                            │                        └─ store fails ─► Queued (no ack)
+   │             Unknown (no ack) ─────────────────┼─ failed ───────────────► Reported (no ack yet)
+   │                  │ AckWait passes             │
+   └──────────────────┘ redelivered                └─ ErrBusy / ledger error ► Queued (no ack)
+State	Entered when	Leaves when	Ack?
+Queued	Command is in LAB_COMMANDS, not acked	Fetched, or AckWait passes	No
+Fetched	Consumer returns the message	JSON parses or fails	No
+Dropped	JSON doesn't parse, or a required field is empty	Immediately	Yes: otherwise it loops forever
+Ignored	Command is for another device	Immediately	Yes
+Running	inst.Run called	Run returns, or the context ends	No
+Unknown	Context ended while Running	Redelivery after AckWait	No: the instrument may still be working
+Stored	Completed with data; S3 Put succeeds	Result is published	No
+Reported	Result published	Command acked	Yes, after publish
+Transitions that need decisions
+From	Event	Current contract	Decision needed
+Running	Run returns a hang, nothing else	Blocked forever	Put a deadline on Run and treat expiry as Unknown
+Running	ErrBusy	Not defined yet	Don't ack; wait and retry, since nothing ran
+Stored	Put fails	Don't ack, so it's redelivered and the job runs again	Ledger check first, so a redelivery reports the stored outcome instead of running again
+Reported	Publish fails	Don't ack	Same ledger check
+Unknown	Redelivered	Runs again physically	Ledger check: if the job is already in the ledger, report its outcome without running
+What happens on shutdown
+A SIGTERM during a job cancels the context. Run returns ctx.Err(), the command is not acked, and the instrument keeps working to its own end. After the driver restarts, the command is redelivered, and the ledger check above is what keeps it from running twice.
+
+>update ai/diagrams md instrument and driver with lifecycle and state details from ai/pr-1 CONVERSATION
