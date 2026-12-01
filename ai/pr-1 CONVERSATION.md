@@ -463,3 +463,68 @@ What happens on shutdown
 A SIGTERM during a job cancels the context. Run returns ctx.Err(), the command is not acked, and the instrument keeps working to its own end. After the driver restarts, the command is redelivered, and the ledger check above is what keeps it from running twice.
 
 >update ai/diagrams md instrument and driver with lifecycle and state details from ai/pr-1 CONVERSATION
+
+>show test description for scripts/acceptance and chaos
+Here's the description of each script, as it exists now. The acceptance checks are listed in the order the script runs them. The chaos script has no pass/fail checks, so its section lists only what it does and what it leaves unverified.
+
+scripts/acceptance.sh
+Purpose: one run of a workflow on the happy path (no faults), then seven checks on the result. The checks read the record through the executor's API and the physical truth through the instruments' /status side channel.
+
+Inputs: optional workflow name (default: the workflow marked default in workflows.yaml). Environment overrides: EXEC (default http://localhost:5002), S3 (default http://localhost:8343), INSTRUMENTS (default ports 7101–7103), TIMEOUT (default 90 seconds).
+
+Preconditions: the stack is running, and the fault percentages are 0. If any fault is set, the script prints a note that checks may fail for that reason.
+
+Flow:
+
+Create a run with POST /runs. Exit 2 if that fails.
+Start it with POST /runs/{id}/start. Exit 2 if that fails.
+Poll the run every second until it's completed, failed, or cancelled, or until TIMEOUT.
+Read GET /runs/{id}/timeline. Exit 2 if the response isn't a JSON array of steps.
+Read every physical execution for this run from the three instruments.
+Checks:
+
+#	Name	Pass when
+1	Run finished	Final status is completed
+2	All steps completed	Every step's status is completed
+3	Dependency order	No step started before every dependency had ended
+4	Independent work overlapped	At least one pair of steps on different devices ran at the same time
+5	No step ran twice	Each step has at most one physical execution on its instrument
+6	Record matches instruments	Every step the record calls completed has a completed execution on its instrument
+7	Plate reader data is real	Each plate-reader step has a data_ref that is s3:// and whose object's SHA-256 matches the instrument's recorded digest
+If there are no completed steps, check 6 is noted rather than failed. If the workflow has no plate reader step, check 7 is noted. Check 3 and check 4 also say "nothing to check" when nothing ran.
+
+Output: a line per check (PASS or FAIL), then "for information" with total run time and the number of physical executions, then a summary.
+
+Exit codes: 0 when all seven pass; 1 when any fail; 2 when the run can't be created, started, or read. A check that can't be evaluated (nothing ran, no data) is reported as a note, and it doesn't count as a pass.
+
+What it does not test: faults, restarts, duplicate commands, hangs, cancellation, or GraphQL. A pass means one clean run was correct, not that the design survives failure.
+
+scripts/chaos.sh
+Purpose: inject one fault at a time and then restore it. Four fault types: kill the executor, cut a service off the network, stop object storage, or a seeded random mix of the three.
+
+Commands:
+
+Command	Effect	Restore
+kill executor	docker kill the executor	docker start
+disconnect <service> <secs>	Disconnect from lab-network for the given seconds, then reconnect with the same IP and alias	Reconnects automatically
+storage-down <secs>	docker kill the storage container	docker start
+random [--seed N] [--for SECS]	Repeats: wait 3–10 seconds, pick one of the four faults, run it for 2–7 seconds, until SECS have passed	Each fault restores before the next
+Targets for disconnect: executor, liquid-handler-1, incubator-1, plate-reader-1.
+
+Defaults: --seed 1 and --for 60.
+
+Restoration: any exit, including Ctrl-C or SIGTERM, runs the pending restore. A fault that is interrupted still gets undone.
+
+Output: a timestamped line per action, for example chaos: kill executor and chaos: executor started again.
+
+Exit codes: usage errors exit 2. A missing container exits 1. A successful run exits 0, but that only means the commands ran, not that the system was correct.
+
+What it does not test: whether anything was correct after a fault. It doesn't check the record, the ledgers, or the data, and it doesn't wait for a service to become healthy before the next fault. Instrument faults (fail and hang percentages) are not part of the script; they're set through environment variables and a driver restart.
+
+Gaps to add before it can serve as evidence:
+
+An invariant check after each fault, reusing acceptance checks 5 and 6.
+A log line per fault: seed, fault, start time, end time, and the invariant result.
+A health wait before the next fault.
+Faults for NATS and Postgres restarts, and for hung instruments.
+A non-zero exit when an invariant fails.
