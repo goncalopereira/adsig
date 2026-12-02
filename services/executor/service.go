@@ -5,13 +5,15 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 
-	"github.com/lib/pq"
 	"github.com/nats-io/nats.go"
 
+	"github.com/automata-tech/distributed-systems-interview/services/common/bus"
+	"github.com/automata-tech/distributed-systems-interview/services/common/messages"
 	"github.com/automata-tech/distributed-systems-interview/services/common/storage"
 )
 
@@ -22,6 +24,8 @@ var ErrRunNotFound = errors.New("run not found")
 // ErrNotImplemented is turned into a 501 by the API.
 var ErrNotImplemented = errors.New("not implemented")
 
+var errNotStarted = errors.New("executor not started")
+
 // Executor is the executor side of the work. This file is yours.
 //
 // The API calls the methods below and reports what they return. Keep their
@@ -30,60 +34,62 @@ var ErrNotImplemented = errors.New("not implemented")
 //
 // The drivers' side is services/driver/adapter.go.
 type Executor struct {
-	db      *sql.DB
-	nc      *nats.Conn
-	storage *storage.Storage
+	nc          *nats.Conn
+	storage     *storage.Storage
+	repo        stepRepo
+	pub         bus.Publisher
+	stopResults func()
 }
 
 func NewExecutor(db *sql.DB, nc *nats.Conn, st *storage.Storage) *Executor {
-	return &Executor{db: db, nc: nc, storage: st}
+	return &Executor{nc: nc, storage: st, repo: pgRepo{db: db}}
 }
 
-// Start is called once, when the executor process starts.
+// Start is called once, when the executor process starts. It creates the
+// streams the drivers talk over, and starts consuming their results.
 func (e *Executor) Start(ctx context.Context) error {
-	// TODO
-	log.Printf("executor: started, but nothing talks to the drivers yet")
+	js, err := connectStreams(ctx, e.nc)
+	if err != nil {
+		return err
+	}
+	e.pub = bus.JetStreamPublisher{JS: js}
+	stop, err := subscribeResults(ctx, js, e.handleResult)
+	if err != nil {
+		return err
+	}
+	e.stopResults = stop
+	log.Printf("executor: started, consuming results")
 	return nil
 }
 
 // Close is called once, when the executor process stops.
-func (e *Executor) Close() {}
+func (e *Executor) Close() {
+	if e.stopResults != nil {
+		e.stopResults()
+	}
+}
 
 func (e *Executor) CreateRun(ctx context.Context, workflowName string, steps []StepTemplate) (RunView, error) {
 	runID := "run-" + randomHex(6)
-	tx, err := e.db.BeginTx(ctx, nil)
-	if err != nil {
-		return RunView{}, fmt.Errorf("begin: %w", err)
-	}
-	defer tx.Rollback()
-
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO runs (id, workflow_name) VALUES ($1, $2)`, runID, workflowName); err != nil {
-		return RunView{}, fmt.Errorf("insert run: %w", err)
-	}
-	for position, st := range steps {
-		// A nil slice would be stored as NULL, not as an empty array.
-		deps := append([]string{}, st.DependsOn...)
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO steps (run_id, name, position, device_id, depends_on) VALUES ($1, $2, $3, $4, $5)`,
-			runID, st.Name, position, st.DeviceID, pq.Array(deps)); err != nil {
-			return RunView{}, fmt.Errorf("insert step %s: %w", st.Name, err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return RunView{}, fmt.Errorf("commit: %w", err)
+	if err := e.repo.InsertRun(ctx, runID, workflowName, steps); err != nil {
+		return RunView{}, err
 	}
 	return e.GetRun(ctx, runID)
 }
 
+// StartRun moves a pending run to running, then dispatches every step that can start.
+// Calling it again on a running run dispatches whatever is still ready, so a failed
+// dispatch is retried by calling StartRun again. Finished runs are returned unchanged.
 func (e *Executor) StartRun(ctx context.Context, runID string) (RunView, error) {
-	if _, err := e.db.ExecContext(ctx,
-		`UPDATE runs SET status = $1, started_at = now() WHERE id = $2 AND status = $3`,
-		RunRunning, runID, RunPending); err != nil {
+	if e.pub == nil {
+		return RunView{}, errNotStarted
+	}
+	if _, err := e.repo.SetRunStatus(ctx, runID, RunPending, RunRunning); err != nil {
 		return RunView{}, fmt.Errorf("start run %s: %w", runID, err)
 	}
-	// TODO: get the run going.
-	log.Printf("executor: run %s started, but nothing happens yet", runID)
+	if err := e.advance(ctx, runID); err != nil {
+		return RunView{}, err
+	}
 	return e.GetRun(ctx, runID)
 }
 
@@ -93,60 +99,25 @@ func (e *Executor) CancelRun(ctx context.Context, runID string) (RunView, error)
 }
 
 func (e *Executor) GetRun(ctx context.Context, runID string) (RunView, error) {
-	var rv RunView
-	err := e.db.QueryRowContext(ctx,
-		`SELECT id, workflow_name, status, created_at, started_at, finished_at FROM runs WHERE id = $1`,
-		runID).Scan(&rv.ID, &rv.WorkflowName, &rv.Status, &rv.CreatedAt, &rv.StartedAt, &rv.FinishedAt)
-	if errors.Is(err, sql.ErrNoRows) {
+	row, found, err := e.repo.FindRun(ctx, runID)
+	if err != nil {
+		return RunView{}, err
+	}
+	if !found {
 		return RunView{}, ErrRunNotFound
 	}
+	rows, err := e.repo.ListSteps(ctx, runID)
 	if err != nil {
-		return RunView{}, fmt.Errorf("get run %s: %w", runID, err)
+		return RunView{}, err
 	}
-
-	rows, err := e.db.QueryContext(ctx,
-		`SELECT name, device_id, depends_on, status, started_at, finished_at, error, data_ref
-		   FROM steps WHERE run_id = $1 ORDER BY position`, runID)
-	if err != nil {
-		return RunView{}, fmt.Errorf("list steps of %s: %w", runID, err)
-	}
-	defer rows.Close()
-	rv.Steps = []StepView{}
-	for rows.Next() {
-		var sv StepView
-		var deps pq.StringArray
-		if err := rows.Scan(&sv.Name, &sv.DeviceID, &deps, &sv.Status,
-			&sv.StartedAt, &sv.FinishedAt, &sv.Error, &sv.DataRef); err != nil {
-			return RunView{}, fmt.Errorf("scan step of %s: %w", runID, err)
-		}
-		sv.DependsOn = []string(deps)
-		rv.Steps = append(rv.Steps, sv)
-	}
-	if err := rows.Err(); err != nil {
-		return RunView{}, fmt.Errorf("list steps of %s: %w", runID, err)
-	}
-	return rv, nil
+	return toRunView(row, rows), nil
 }
 
 func (e *Executor) ListRuns(ctx context.Context) ([]RunView, error) {
-	rows, err := e.db.QueryContext(ctx, `SELECT id FROM runs ORDER BY created_at DESC`)
+	ids, err := e.repo.ListRunIDs(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list runs: %w", err)
+		return nil, err
 	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("scan run id: %w", err)
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list runs: %w", err)
-	}
-
 	runs := []RunView{}
 	for _, id := range ids {
 		rv, err := e.GetRun(ctx, id)
@@ -156,6 +127,80 @@ func (e *Executor) ListRuns(ctx context.Context) ([]RunView, error) {
 		runs = append(runs, rv)
 	}
 	return runs, nil
+}
+
+// advance asks Decide what to do next for a running run, and carries it out.
+// A failure stops it partway; calling advance again finishes the work, since
+// starts only apply to steps that are still pending.
+func (e *Executor) advance(ctx context.Context, runID string) error {
+	rv, err := e.GetRun(ctx, runID)
+	if err != nil {
+		return err
+	}
+	if rv.Status != RunRunning {
+		return nil
+	}
+	return e.applyDecision(ctx, runID, Decide(stepStates(rv)))
+}
+
+// applyDecision carries out a decision: each start is marked running and its
+// command published, then the run's status is set.
+func (e *Executor) applyDecision(ctx context.Context, runID string, d Decision) error {
+	for _, s := range d.Starts {
+		if err := e.startStep(ctx, runID, s); err != nil {
+			return err
+		}
+	}
+	if d.RunStatus == "" {
+		return nil
+	}
+	_, err := e.repo.SetRunStatus(ctx, runID, RunRunning, d.RunStatus)
+	return err
+}
+
+// startStep marks one step running, then publishes its command. The conditional
+// update means a step is started at most once.
+func (e *Executor) startStep(ctx context.Context, runID string, s StepState) error {
+	marked, err := e.repo.SetStepStatus(ctx, runID, s.Name, StepPending, StepRunning)
+	if err != nil {
+		return fmt.Errorf("mark %s running: %w", s.Name, err)
+	}
+	if !marked {
+		return nil
+	}
+	payload, err := json.Marshal(toJobCommand(runID, s))
+	if err != nil {
+		return fmt.Errorf("encode %s: %w", s.Name, err)
+	}
+	if err := e.pub.Publish(ctx, messages.CommandSubject(s.DeviceID), payload); err != nil {
+		// Put the step back so the next advance can try again.
+		if _, revertErr := e.repo.SetStepStatus(ctx, runID, s.Name, StepRunning, StepPending); revertErr != nil {
+			return fmt.Errorf("publish %s: %v; revert: %w", s.Name, err, revertErr)
+		}
+		return fmt.Errorf("publish %s: %w", s.Name, err)
+	}
+	return nil
+}
+
+// handleResult records one driver result on its step, then advances the run.
+// Unreadable results and unknown statuses are dropped, since redelivering them would never help.
+func (e *Executor) handleResult(ctx context.Context, data []byte) error {
+	var res messages.JobResult
+	if err := json.Unmarshal(data, &res); err != nil {
+		log.Printf("executor: dropping unreadable result: %v", err)
+		return nil
+	}
+	status, ok := stepOutcome(res.Status)
+	if !ok {
+		log.Printf("executor: dropping result with unknown status %q", res.Status)
+		return nil
+	}
+	// A result for a step that is no longer running changes nothing, but the run
+	// still advances, so a retry after a failed dispatch can finish the work.
+	if _, err := e.repo.SetStepResult(ctx, res.RunID, res.StepName, status, res.Error, res.DataRef); err != nil {
+		return err
+	}
+	return e.advance(ctx, res.RunID)
 }
 
 func randomHex(n int) string {

@@ -5,20 +5,21 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/automata-tech/distributed-systems-interview/services/common/bus"
+	"github.com/automata-tech/distributed-systems-interview/services/common/messages"
+	commonMocks "github.com/automata-tech/distributed-systems-interview/services/common/mocks"
 	"github.com/automata-tech/distributed-systems-interview/services/driver/instrument"
-	"github.com/automata-tech/distributed-systems-interview/services/driver/instrument/mocks"
-	driverMocks "github.com/automata-tech/distributed-systems-interview/services/driver/mocks"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
 type fakeConsumer struct {
-	handler    func(Delivery)
+	handler    func(bus.Message)
 	subscribed chan struct{}
 	stopped    bool
 }
 
-func (f *fakeConsumer) Consume(handler func(Delivery)) (func(), error) {
+func (f *fakeConsumer) Consume(handler func(bus.Message)) (func(), error) {
 	f.handler = handler
 	close(f.subscribed)
 	return func() { f.stopped = true }, nil
@@ -26,22 +27,22 @@ func (f *fakeConsumer) Consume(handler func(Delivery)) (func(), error) {
 
 func commandData(t *testing.T, job instrument.Job) []byte {
 	t.Helper()
-	data, err := json.Marshal(JobCommand{JobID: job.JobID, RunID: job.RunID, StepName: job.StepName, Device: "plate-reader-1"})
+	data, err := json.Marshal(messages.JobCommand{JobID: job.JobID, RunID: job.RunID, StepName: job.StepName, Device: "plate-reader-1"})
 	require.NoError(t, err)
 	return data
 }
 
-func newPlateReader(t *testing.T, job instrument.Job) *mocks.Instrument {
-	return mocks.New(t, mocks.Options{DeviceID: "plate-reader-1", ProducesData: true}).
-		ExpectStates(job, mocks.StateIdle, mocks.StateCompleted).
+func newPlateReader(t *testing.T, job instrument.Job) *commonMocks.Instrument {
+	return commonMocks.New(t, commonMocks.Options{DeviceID: "plate-reader-1", ProducesData: true}).
+		ExpectStates(job, commonMocks.StateIdle, commonMocks.StateCompleted).
 		ExpectRun(job, instrument.Outcome{JobID: job.JobID, Data: []byte("well,absorbance\n")}, nil)
 }
 
 // newResults expects one result published and one object stored.
-func newResults(t *testing.T) (*driverMocks.JetStream, *driverMocks.Store) {
-	pub := driverMocks.NewJetStream()
+func newResults(t *testing.T) (*commonMocks.Publisher, *commonMocks.Store) {
+	pub := commonMocks.NewPublisher()
 	pub.On("Publish", mock.Anything, "lab.result.plate-reader-1", mock.Anything).Return(nil).Once()
-	store := driverMocks.NewStore("lab-data")
+	store := commonMocks.NewStore("lab-data")
 	store.On("Put", mock.Anything, mock.Anything, mock.Anything).Return("", nil).Once()
 	t.Cleanup(func() {
 		pub.AssertExpectations(t)
@@ -50,16 +51,16 @@ func newResults(t *testing.T) (*driverMocks.JetStream, *driverMocks.Store) {
 	return pub, store
 }
 
-func decodeResult(t *testing.T, msgs []driverMocks.Message) JobResult {
+func decodeResult(t *testing.T, msgs []commonMocks.Message) messages.JobResult {
 	t.Helper()
 	require.Len(t, msgs, 1)
-	var r JobResult
+	var r messages.JobResult
 	require.NoError(t, json.Unmarshal(msgs[0].Data, &r))
 	return r
 }
 
 // runDeliveries subscribes, hands each delivery to the consumer in order, and stops.
-func runDeliveries(t *testing.T, in Instrument, pub Publisher, store Store, ds ...*driverMocks.Delivery) {
+func runDeliveries(t *testing.T, in Instrument, pub bus.Publisher, store Store, ds ...*commonMocks.Delivery) {
 	t.Helper()
 	cons := &fakeConsumer{subscribed: make(chan struct{})}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -79,7 +80,7 @@ func TestHandleCommandRunsSingleInstrumentJob(t *testing.T) {
 	in := newPlateReader(t, job)
 	pub, store := newResults(t)
 
-	err := handleCommand(context.Background(), in, pub, store, JobCommand{
+	err := handleCommand(context.Background(), in, pub, store, messages.JobCommand{
 		JobID:    job.JobID,
 		RunID:    job.RunID,
 		StepName: job.StepName,
@@ -97,7 +98,7 @@ func TestServeSingleCommandHappyPath(t *testing.T) {
 	job := instrument.Job{JobID: "job-1", RunID: "run-1", StepName: "read"}
 	in := newPlateReader(t, job)
 	pub, store := newResults(t)
-	d := driverMocks.NewDelivery("lab.command.plate-reader-1", commandData(t, job))
+	d := commonMocks.NewDelivery("lab.command.plate-reader-1", commandData(t, job))
 
 	runDeliveries(t, in, pub, store, d)
 
@@ -110,7 +111,7 @@ func TestServeHappyPathMatchesInstrument(t *testing.T) {
 	job := instrument.Job{JobID: "job-1", RunID: "run-1", StepName: "read"}
 	in := newPlateReader(t, job)
 	pub, store := newResults(t)
-	d := driverMocks.NewDelivery("lab.command.plate-reader-1", commandData(t, job))
+	d := commonMocks.NewDelivery("lab.command.plate-reader-1", commandData(t, job))
 
 	runDeliveries(t, in, pub, store, d)
 
@@ -127,12 +128,12 @@ func TestServeHappyPathMatchesInstrument(t *testing.T) {
 
 func TestServeBusyThenRunsOnRedelivery(t *testing.T) {
 	job := instrument.Job{JobID: "job-1", RunID: "run-1", StepName: "read"}
-	in := mocks.New(t, mocks.Options{DeviceID: "plate-reader-1", ProducesData: true}).
-		ExpectStates(job, mocks.StateRunning).
-		ExpectStates(job, mocks.StateIdle, mocks.StateCompleted).
+	in := commonMocks.New(t, commonMocks.Options{DeviceID: "plate-reader-1", ProducesData: true}).
+		ExpectStates(job, commonMocks.StateRunning).
+		ExpectStates(job, commonMocks.StateIdle, commonMocks.StateCompleted).
 		ExpectRun(job, instrument.Outcome{JobID: job.JobID, Data: []byte("well,absorbance\n")}, nil)
 	pub, store := newResults(t)
-	first := driverMocks.NewDelivery("lab.command.plate-reader-1", commandData(t, job))
+	first := commonMocks.NewDelivery("lab.command.plate-reader-1", commandData(t, job))
 	second := first.Redeliver()
 
 	runDeliveries(t, in, pub, store, first, second)
@@ -146,12 +147,12 @@ func TestServeBusyThenRunsOnRedelivery(t *testing.T) {
 
 func TestServeBusyOnEveryDelivery(t *testing.T) {
 	job := instrument.Job{JobID: "job-1", RunID: "run-1", StepName: "read"}
-	in := mocks.New(t, mocks.Options{DeviceID: "plate-reader-1", ProducesData: true}).
-		ExpectStates(job, mocks.StateRunning).
-		ExpectStates(job, mocks.StateRunning)
-	pub := driverMocks.NewJetStream()
-	store := driverMocks.NewStore("lab-data")
-	first := driverMocks.NewDelivery("lab.command.plate-reader-1", commandData(t, job))
+	in := commonMocks.New(t, commonMocks.Options{DeviceID: "plate-reader-1", ProducesData: true}).
+		ExpectStates(job, commonMocks.StateRunning).
+		ExpectStates(job, commonMocks.StateRunning)
+	pub := commonMocks.NewPublisher()
+	store := commonMocks.NewStore("lab-data")
+	first := commonMocks.NewDelivery("lab.command.plate-reader-1", commandData(t, job))
 	second := first.Redeliver()
 
 	runDeliveries(t, in, pub, store, first, second)

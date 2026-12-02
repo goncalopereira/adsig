@@ -13,6 +13,15 @@ type StepState struct {
 	Status    string
 }
 
+// Decision is what the executor should do next for a run.
+type Decision struct {
+	// Starts is the steps to start now, in workflow order.
+	Starts []StepState
+	// RunStatus is RunCompleted or RunFailed when nothing is running and nothing
+	// can start. It is empty while the run can still move.
+	RunStatus string
+}
+
 // NextSteps returns the names of the steps that should start now, in workflow
 // order.
 //
@@ -50,4 +59,48 @@ func NextSteps(steps []StepState) []string {
 		}
 	}
 	return chosen
+}
+
+// Decide says what to start next, and whether the run is finished.
+//
+// A run finishes when no step is running and none can start. It is failed if any
+// step failed, and completed otherwise. A failed step leaves its dependents pending.
+func Decide(steps []StepState) Decision {
+	byName := map[string]StepState{}
+	for _, s := range steps {
+		byName[s.Name] = s
+	}
+
+	var d Decision
+	names := NextSteps(steps)
+	for _, name := range names {
+		d.Starts = append(d.Starts, byName[name])
+	}
+	if len(names) > 0 || anyRunning(steps) {
+		return d
+	}
+	if anyFailed(steps) {
+		d.RunStatus = RunFailed
+	} else {
+		d.RunStatus = RunCompleted
+	}
+	return d
+}
+
+func anyRunning(steps []StepState) bool {
+	for _, s := range steps {
+		if s.Status == StepRunning {
+			return true
+		}
+	}
+	return false
+}
+
+func anyFailed(steps []StepState) bool {
+	for _, s := range steps {
+		if s.Status == StepFailed {
+			return true
+		}
+	}
+	return false
 }

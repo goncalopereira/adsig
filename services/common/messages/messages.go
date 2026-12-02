@@ -1,26 +1,35 @@
-package main
-
-import "fmt"
+// Package messages is the contract between the executor and the drivers: the
+// stream names, the subjects, and the JSON they exchange.
+package messages
 
 const (
-	commandStream = "LAB_COMMANDS"
+	CommandStream = "LAB_COMMANDS"
+	ResultStream  = "LAB_RESULTS"
+
+	CommandFilter = "lab.command.>"
+	ResultFilter  = "lab.result.>"
+
 	commandPrefix = "lab.command."
 	resultPrefix  = "lab.result."
 )
 
-func commandSubject(device string) string {
+func CommandSubject(device string) string {
 	return commandPrefix + device
 }
 
-func resultSubject(device string) string {
+func ResultSubject(device string) string {
 	return resultPrefix + device
 }
 
-// dataKey is where a job's measurement is stored. The executor and checks rely on this layout.
-func dataKey(cmd JobCommand) string {
-	return fmt.Sprintf("runs/%s/steps/%s/%s", cmd.RunID, cmd.StepName, cmd.JobID)
-}
+// Result statuses reported by a driver.
+const (
+	StatusCompleted = "completed"
+	StatusFailed    = "failed"
+	StatusHung      = "hung"
+	StatusDataLost  = "data_lost"
+)
 
+// JobCommand is sent by the executor to a driver.
 type JobCommand struct {
 	JobID    string `json:"job_id"`
 	RunID    string `json:"run_id"`
@@ -28,14 +37,7 @@ type JobCommand struct {
 	Device   string `json:"device"`
 }
 
-// Result statuses published on lab.result.<device>.
-const (
-	statusCompleted = "completed"
-	statusFailed    = "failed"
-	statusHung      = "hung"
-	statusDataLost  = "data_lost"
-)
-
+// JobResult is sent by a driver to the executor.
 type JobResult struct {
 	JobID     string `json:"job_id"`
 	RunID     string `json:"run_id"`

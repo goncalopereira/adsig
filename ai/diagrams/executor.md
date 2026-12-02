@@ -65,6 +65,76 @@ Two rules follow from this table:
 - A result may only change a step that is running. That's the duplicate-result guard, and it belongs in the executor's update, not in the driver.
 - Cancelled and finished runs take no further changes. A late result for a cancelled run is ignored by the record, even if the instrument finished the work.
 
+## Boundaries and shared entities
+
+Only these layers map between contract types and internal types: `service.go` and `mapper.go`. `depguard` in `.golangci.yml` enforces the import rules.
+
+```mermaid
+flowchart TB
+    Clients["Clients<br/>HTTP (GraphQL later)"]
+    subgraph Executor["EXECUTOR services/executor"]
+        API["api.go (given)<br/>RunView, StepView"]
+        Service["service.go (ours)<br/>orchestration"]
+        Mapper["mapper.go (ours)<br/>only contract mapping"]
+        Scheduler["scheduler.go<br/>StepState in, Decision out, no I/O"]
+        Repo["repo.go (ours)<br/>runRow, stepRow, SQL only"]
+        ExNats["nats.go (ours)<br/>bytes in and out"]
+        Workflow["workflow.go (given)<br/>StepTemplate, WorkflowSet"]
+    end
+    Config["config/workflows.yaml (given)"]
+    Postgres[("Postgres<br/>runs, steps")]
+    Lab["NATS JetStream<br/>LAB_COMMANDS, LAB_RESULTS"]
+    subgraph Driver["DRIVER services/driver"]
+        DrvNats["nats.go (ours)"]
+        Adapter["adapter.go (given)<br/>Serve, handleCommand"]
+        Instrument["instrument/instrument.go (given)<br/>Job, Outcome, Execution, Status"]
+    end
+    S3[("S3 / SeaweedFS")]
+    Storage["common/storage (given)<br/>Storage, DataKey, Ref"]
+    Messages["common/messages (ours)<br/>JobCommand, JobResult, Status*"]
+    Bus["common/bus<br/>Publisher, Consumer"]
+
+    Clients --> API --> Service
+    Service --> Scheduler
+    Service --> Mapper
+    Service --> Repo --> Postgres
+    Config --> Workflow --> Service
+    Service --> ExNats
+    ExNats --> Bus
+    ExNats --> Lab
+    Lab --> DrvNats --> Adapter
+    Adapter --> Instrument
+    Adapter --> Storage --> S3
+    Adapter --> Lab
+    Lab --> ExNats
+    Mapper -. "JobCommand, JobResult, RunView" .-> Messages
+    ExNats --> Messages
+    Adapter --> Messages
+    Service -. "holds Storage, never reads" .-> Storage
+```
+
+| Entity | Owner | Used by | Crosses |
+| --- | --- | --- | --- |
+| `RunView`, `StepView` | given (`models.go`) | api.go, mapper.go | HTTP |
+| `runRow`, `stepRow` | ours (`repo.go`) | repo.go, mapper.go | Repo |
+| `StepState` | given (`scheduler.go`) | service.go, scheduler.go | Scheduler |
+| `Decision` | ours (`scheduler.go`) | scheduler.go, service.go | Scheduler |
+| `StepTemplate`, `WorkflowSet` | given (`workflow.go`) | service.go, repo.go | Config, repo |
+| `messages.JobCommand` | ours (`messages.go`) | mapper.go, nats.go, adapter.go | Wire |
+| `messages.JobResult` | ours (`messages.go`) | adapter.go, nats.go, service.go | Wire |
+| `messages.Status*` | ours (`messages.go`), aligned to fixed instrument outcomes | mapper.go, adapter.go | Wire |
+| `instrument.Job`, `Outcome`, `Execution`, `Status` | given (`instrument.go`) | adapter.go | Driver |
+| `storage.DataKey`, `Storage`, `Ref` | given (`storage.go`) | adapter.go, service.go | S3 |
+| `bus.Publisher`, `bus.Consumer` | ours (`bus.go`) | nats.go, adapter.go | Messaging |
+
+Open issues:
+
+1. `messages.Status*` must align with the fixed instrument outcomes. `StatusDataLost` has no instrument counterpart. It is a driver-level status from the replay path in `adapter.go`, mapped only by `stepOutcome`.
+2. `JobCommand.Device` repeats the device in the NATS subject.
+3. `storage.DataKey` is a layout contract: the driver writes it, and the executor and checks rely on it.
+4. `StepTemplate` (a config type) reaches the repo through `InsertRun`.
+5. `Service` holds `*storage.Storage` but never reads from it.
+
 ## Boundary decisions to write down
 
 | Decision | Considerations |

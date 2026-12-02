@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/automata-tech/distributed-systems-interview/services/driver/instrument"
-	"github.com/automata-tech/distributed-systems-interview/services/driver/instrument/mocks"
+	"github.com/automata-tech/distributed-systems-interview/services/common/mocks"
 	"github.com/stretchr/testify/require"
 )
 
