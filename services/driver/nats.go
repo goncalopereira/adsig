@@ -10,12 +10,9 @@ import (
 	"github.com/automata-tech/distributed-systems-interview/services/common/messages"
 )
 
-// Delivery is one command as the adapter sees it.
-type Delivery = bus.Message
-
 // consumer hands each command to handler until the returned stop function is called.
 type consumer interface {
-	Consume(handler func(Delivery)) (func(), error)
+	Consume(handler func(bus.Message)) (func(), error)
 }
 
 // connectCommands subscribes this device to its commands and returns a publisher for results.

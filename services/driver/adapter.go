@@ -46,9 +46,6 @@ type Instrument interface {
 	FailuresRetryable() bool
 }
 
-// Publisher sends a result to a subject.
-type Publisher = bus.Publisher
-
 // Store keeps measurement data and returns its ref.
 type Store interface {
 	Put(ctx context.Context, key string, data []byte) (string, error)
@@ -61,8 +58,8 @@ var (
 	_ Instrument = (*instrument.Instrument)(nil)
 )
 
-func serveWith(ctx context.Context, cons consumer, in Instrument, pub Publisher, store Store) error {
-	stop, err := cons.Consume(func(d Delivery) {
+func serveWith(ctx context.Context, cons consumer, in Instrument, pub bus.Publisher, store Store) error {
+	stop, err := cons.Consume(func(d bus.Message) {
 		cmd, err := validateCommand(d.Data())
 		if err != nil {
 			log.Printf("driver %s: terminating command: %v", in.DeviceID(), err)
@@ -96,7 +93,7 @@ func serveWith(ctx context.Context, cons consumer, in Instrument, pub Publisher,
 
 // settle decides the delivery's fate from the outcome of handleCommand.
 // Anything other than success or a busy instrument is left unacked for redelivery.
-func settle(d Delivery, err error) {
+func settle(d bus.Message, err error) {
 	switch {
 	case err == nil:
 		if ackErr := d.Ack(); ackErr != nil {
@@ -130,7 +127,7 @@ func validateCommand(data []byte) (messages.JobCommand, error) {
 
 // handleCommand admits one command: refuses it while the instrument is busy,
 // replays it from the ledger if the job already has an execution, and runs it otherwise.
-func handleCommand(ctx context.Context, in Instrument, pub Publisher, store Store, cmd messages.JobCommand) error {
+func handleCommand(ctx context.Context, in Instrument, pub bus.Publisher, store Store, cmd messages.JobCommand) error {
 	st := in.Status()
 	if st.Busy {
 		return fmt.Errorf("%w: %s is busy with %s", instrument.ErrBusy, in.DeviceID(), st.CurrentJobID)
@@ -143,7 +140,7 @@ func handleCommand(ctx context.Context, in Instrument, pub Publisher, store Stor
 
 // runFresh runs the job, confirms the ledger recorded the outcome Run reported,
 // stores any data, and publishes the result.
-func runFresh(ctx context.Context, in Instrument, pub Publisher, store Store, cmd messages.JobCommand) error {
+func runFresh(ctx context.Context, in Instrument, pub bus.Publisher, store Store, cmd messages.JobCommand) error {
 	out, err := in.Run(ctx, jobOf(cmd))
 	if err != nil {
 		return err
@@ -165,7 +162,7 @@ func runFresh(ctx context.Context, in Instrument, pub Publisher, store Store, cm
 }
 
 // replay publishes what the ledger already holds for a job, without running it again.
-func replay(ctx context.Context, in Instrument, pub Publisher, store Store, cmd messages.JobCommand, prior instrument.Execution) error {
+func replay(ctx context.Context, in Instrument, pub bus.Publisher, store Store, cmd messages.JobCommand, prior instrument.Execution) error {
 	if prior.Outcome != instrument.OutcomeCompleted || prior.DataSHA256 == nil {
 		return publishOutcome(ctx, in, pub, cmd, prior, "")
 	}
@@ -233,7 +230,7 @@ func latestExecution(st instrument.Status, jobID string) (instrument.Execution, 
 }
 
 // publishOutcome is the only place a ledger execution becomes a published result.
-func publishOutcome(ctx context.Context, in Instrument, pub Publisher, cmd messages.JobCommand, exec instrument.Execution, dataRef string) error {
+func publishOutcome(ctx context.Context, in Instrument, pub bus.Publisher, cmd messages.JobCommand, exec instrument.Execution, dataRef string) error {
 	res := baseResult(in, cmd)
 	res.DataRef = dataRef
 	switch exec.Outcome {
@@ -261,7 +258,7 @@ func baseResult(in Instrument, cmd messages.JobCommand) messages.JobResult {
 	}
 }
 
-func publishResult(ctx context.Context, pub Publisher, res messages.JobResult) error {
+func publishResult(ctx context.Context, pub bus.Publisher, res messages.JobResult) error {
 	data, err := json.Marshal(res)
 	if err != nil {
 		return err

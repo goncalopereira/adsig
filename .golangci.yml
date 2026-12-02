@@ -60,6 +60,17 @@ linters:
             - pkg: "github.com/nats-io/nats.go"
               desc: "repo does no messaging"
 
+        # Shared code never depends on a driver. The instrument mocks are the one
+        # exception: they fake the driver's instrument, and live in common/mocks.
+        common-does-not-import-driver:
+          files:
+            - "**/services/common/**"
+            - "!**/services/common/mocks/instrument.go"
+            - "!**/services/common/mocks/ledger.go"
+          deny:
+            - pkg: "github.com/automata-tech/distributed-systems-interview/services/driver"
+              desc: "common must not depend on driver code"
+
         # The instrument is given and fixed: it must not depend on the wire or storage.
         instrument-is-standalone:
           files:

@@ -10,7 +10,6 @@ import (
 
 	commonMocks "github.com/automata-tech/distributed-systems-interview/services/common/mocks"
 	"github.com/automata-tech/distributed-systems-interview/services/driver/instrument"
-	"github.com/automata-tech/distributed-systems-interview/services/driver/instrument/mocks"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -18,12 +17,12 @@ import (
 func TestDeliveryOutcomes(t *testing.T) {
 	job := instrument.Job{JobID: "job-1", RunID: "run-1", StepName: "read"}
 	valid := commandData(t, job)
-	ok := instrument.Outcome{JobID: job.JobID, Data: mocks.PlateData}
+	ok := instrument.Outcome{JobID: job.JobID, Data: commonMocks.PlateData}
 	failed := instrument.Outcome{JobID: job.JobID, Error: "instrument error during read", Retryable: true}
-	idleCompleted := []mocks.State{mocks.StateIdle, mocks.StateCompleted}
+	idleCompleted := []commonMocks.State{commonMocks.StateIdle, commonMocks.StateCompleted}
 	busy := fmt.Errorf("%w: plate-reader-1 is busy with job-1", instrument.ErrBusy)
 	key := storage.DataKey(job.RunID, job.StepName, job.JobID)
-	stored := map[string][]byte{key: mocks.PlateData}
+	stored := map[string][]byte{key: commonMocks.PlateData}
 	corrupt := map[string][]byte{key: []byte("corrupted")}
 
 	cases := []struct {
@@ -31,7 +30,7 @@ func TestDeliveryOutcomes(t *testing.T) {
 		data        []byte
 		noData      bool
 		retryable   bool
-		states      []mocks.State
+		states      []commonMocks.State
 		objects     map[string][]byte
 		run         *instrument.Outcome
 		runErr      error
@@ -46,31 +45,31 @@ func TestDeliveryOutcomes(t *testing.T) {
 		wantDataRef bool
 	}{
 		{name: "5 invalid json", data: []byte("nope"), disposition: "termed"},
-		{name: "6 failed outcome", data: valid, retryable: true, states: []mocks.State{mocks.StateIdle, mocks.StateFailed}, run: &failed, disposition: "acked", published: 1, publishes: 1, status: "failed"},
-		{name: "7 reconcile disagrees", data: valid, states: []mocks.State{mocks.StateIdle, mocks.StateFailed}, run: &ok, disposition: ""},
-		{name: "8 run returns context error", data: valid, states: []mocks.State{mocks.StateIdle}, run: &instrument.Outcome{}, runErr: context.Canceled, disposition: ""},
+		{name: "6 failed outcome", data: valid, retryable: true, states: []commonMocks.State{commonMocks.StateIdle, commonMocks.StateFailed}, run: &failed, disposition: "acked", published: 1, publishes: 1, status: "failed"},
+		{name: "7 reconcile disagrees", data: valid, states: []commonMocks.State{commonMocks.StateIdle, commonMocks.StateFailed}, run: &ok, disposition: ""},
+		{name: "8 run returns context error", data: valid, states: []commonMocks.State{commonMocks.StateIdle}, run: &instrument.Outcome{}, runErr: context.Canceled, disposition: ""},
 		{name: "9 store put fails", data: valid, states: idleCompleted, run: &ok, putErr: errors.New("store down"), disposition: "", puts: 1},
 		{name: "10 publish fails", data: valid, states: idleCompleted, run: &ok, publishErr: errors.New("nats down"), disposition: "", puts: 1, publishes: 1},
-		{name: "11 redelivery, completed, no data", data: valid, noData: true, states: []mocks.State{mocks.StateCompleted}, disposition: "acked", published: 1, publishes: 1, status: "completed"},
-		{name: "12 redelivery, still running", data: valid, states: []mocks.State{mocks.StateRunning}, disposition: "naked", nakDelay: busyRetryDelay},
-		{name: "13 redelivery, completed with data", data: valid, states: []mocks.State{mocks.StateCompleted}, objects: stored, disposition: "acked", published: 1, publishes: 1, status: "completed", wantDataRef: true},
-		{name: "13b redelivery, completed, data missing", data: valid, states: []mocks.State{mocks.StateCompleted}, disposition: "acked", published: 1, publishes: 1, status: "data_lost"},
-		{name: "13c redelivery, completed, data corrupted", data: valid, states: []mocks.State{mocks.StateCompleted}, objects: corrupt, disposition: "acked", published: 1, publishes: 1, status: "data_lost"},
+		{name: "11 redelivery, completed, no data", data: valid, noData: true, states: []commonMocks.State{commonMocks.StateCompleted}, disposition: "acked", published: 1, publishes: 1, status: "completed"},
+		{name: "12 redelivery, still running", data: valid, states: []commonMocks.State{commonMocks.StateRunning}, disposition: "naked", nakDelay: busyRetryDelay},
+		{name: "13 redelivery, completed with data", data: valid, states: []commonMocks.State{commonMocks.StateCompleted}, objects: stored, disposition: "acked", published: 1, publishes: 1, status: "completed", wantDataRef: true},
+		{name: "13b redelivery, completed, data missing", data: valid, states: []commonMocks.State{commonMocks.StateCompleted}, disposition: "acked", published: 1, publishes: 1, status: "data_lost"},
+		{name: "13c redelivery, completed, data corrupted", data: valid, states: []commonMocks.State{commonMocks.StateCompleted}, objects: corrupt, disposition: "acked", published: 1, publishes: 1, status: "data_lost"},
 		{name: "14 missing job_id", data: []byte(`{"run_id":"run-1","step_name":"read","device":"plate-reader-1"}`), disposition: "termed"},
 		{name: "15 missing device", data: []byte(`{"job_id":"job-1","run_id":"run-1","step_name":"read"}`), disposition: "termed"},
-		{name: "16 redelivery, previously hung", data: valid, states: []mocks.State{mocks.StateHung}, disposition: "acked", published: 1, publishes: 1, status: "hung"},
-		{name: "17 redelivery, previously failed", data: valid, retryable: true, states: []mocks.State{mocks.StateFailed}, disposition: "acked", published: 1, publishes: 1, status: "failed"},
+		{name: "16 redelivery, previously hung", data: valid, states: []commonMocks.State{commonMocks.StateHung}, disposition: "acked", published: 1, publishes: 1, status: "hung"},
+		{name: "17 redelivery, previously failed", data: valid, retryable: true, states: []commonMocks.State{commonMocks.StateFailed}, disposition: "acked", published: 1, publishes: 1, status: "failed"},
 		{name: "18 command for another device", data: []byte(`{"job_id":"job-1","run_id":"run-1","step_name":"read","device":"plate-reader-2"}`), disposition: "acked"},
 		{name: "19 fresh completed with data", data: valid, states: idleCompleted, run: &ok, disposition: "acked", puts: 1, published: 1, publishes: 1, status: "completed", wantDataRef: true},
-		{name: "20 run returns busy error", data: valid, states: []mocks.State{mocks.StateIdle}, run: &instrument.Outcome{}, runErr: busy, disposition: "naked", nakDelay: busyRetryDelay},
-		{name: "21 run returns unexpected error", data: valid, states: []mocks.State{mocks.StateIdle}, run: &instrument.Outcome{}, runErr: errors.New("boom"), disposition: ""},
-		{name: "22 replay completed no data, publish fails", data: valid, noData: true, states: []mocks.State{mocks.StateCompleted}, publishErr: errors.New("nats down"), disposition: "", publishes: 1},
-		{name: "23 replay failed, publish fails", data: valid, states: []mocks.State{mocks.StateFailed}, publishErr: errors.New("nats down"), disposition: "", publishes: 1},
+		{name: "20 run returns busy error", data: valid, states: []commonMocks.State{commonMocks.StateIdle}, run: &instrument.Outcome{}, runErr: busy, disposition: "naked", nakDelay: busyRetryDelay},
+		{name: "21 run returns unexpected error", data: valid, states: []commonMocks.State{commonMocks.StateIdle}, run: &instrument.Outcome{}, runErr: errors.New("boom"), disposition: ""},
+		{name: "22 replay completed no data, publish fails", data: valid, noData: true, states: []commonMocks.State{commonMocks.StateCompleted}, publishErr: errors.New("nats down"), disposition: "", publishes: 1},
+		{name: "23 replay failed, publish fails", data: valid, states: []commonMocks.State{commonMocks.StateFailed}, publishErr: errors.New("nats down"), disposition: "", publishes: 1},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			in := mocks.New(t, mocks.Options{DeviceID: "plate-reader-1", ProducesData: !tc.noData, FailuresRetryable: tc.retryable})
+			in := commonMocks.New(t, commonMocks.Options{DeviceID: "plate-reader-1", ProducesData: !tc.noData, FailuresRetryable: tc.retryable})
 			if len(tc.states) > 0 {
 				in.ExpectStates(job, tc.states...)
 			}

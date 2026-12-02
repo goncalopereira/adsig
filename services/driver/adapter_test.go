@@ -3,23 +3,23 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"github.com/automata-tech/distributed-systems-interview/services/common/messages"
 	"testing"
 
+	"github.com/automata-tech/distributed-systems-interview/services/common/bus"
+	"github.com/automata-tech/distributed-systems-interview/services/common/messages"
 	commonMocks "github.com/automata-tech/distributed-systems-interview/services/common/mocks"
 	"github.com/automata-tech/distributed-systems-interview/services/driver/instrument"
-	"github.com/automata-tech/distributed-systems-interview/services/driver/instrument/mocks"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
 type fakeConsumer struct {
-	handler    func(Delivery)
+	handler    func(bus.Message)
 	subscribed chan struct{}
 	stopped    bool
 }
 
-func (f *fakeConsumer) Consume(handler func(Delivery)) (func(), error) {
+func (f *fakeConsumer) Consume(handler func(bus.Message)) (func(), error) {
 	f.handler = handler
 	close(f.subscribed)
 	return func() { f.stopped = true }, nil
@@ -32,9 +32,9 @@ func commandData(t *testing.T, job instrument.Job) []byte {
 	return data
 }
 
-func newPlateReader(t *testing.T, job instrument.Job) *mocks.Instrument {
-	return mocks.New(t, mocks.Options{DeviceID: "plate-reader-1", ProducesData: true}).
-		ExpectStates(job, mocks.StateIdle, mocks.StateCompleted).
+func newPlateReader(t *testing.T, job instrument.Job) *commonMocks.Instrument {
+	return commonMocks.New(t, commonMocks.Options{DeviceID: "plate-reader-1", ProducesData: true}).
+		ExpectStates(job, commonMocks.StateIdle, commonMocks.StateCompleted).
 		ExpectRun(job, instrument.Outcome{JobID: job.JobID, Data: []byte("well,absorbance\n")}, nil)
 }
 
@@ -60,7 +60,7 @@ func decodeResult(t *testing.T, msgs []commonMocks.Message) messages.JobResult {
 }
 
 // runDeliveries subscribes, hands each delivery to the consumer in order, and stops.
-func runDeliveries(t *testing.T, in Instrument, pub Publisher, store Store, ds ...*commonMocks.Delivery) {
+func runDeliveries(t *testing.T, in Instrument, pub bus.Publisher, store Store, ds ...*commonMocks.Delivery) {
 	t.Helper()
 	cons := &fakeConsumer{subscribed: make(chan struct{})}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -128,9 +128,9 @@ func TestServeHappyPathMatchesInstrument(t *testing.T) {
 
 func TestServeBusyThenRunsOnRedelivery(t *testing.T) {
 	job := instrument.Job{JobID: "job-1", RunID: "run-1", StepName: "read"}
-	in := mocks.New(t, mocks.Options{DeviceID: "plate-reader-1", ProducesData: true}).
-		ExpectStates(job, mocks.StateRunning).
-		ExpectStates(job, mocks.StateIdle, mocks.StateCompleted).
+	in := commonMocks.New(t, commonMocks.Options{DeviceID: "plate-reader-1", ProducesData: true}).
+		ExpectStates(job, commonMocks.StateRunning).
+		ExpectStates(job, commonMocks.StateIdle, commonMocks.StateCompleted).
 		ExpectRun(job, instrument.Outcome{JobID: job.JobID, Data: []byte("well,absorbance\n")}, nil)
 	pub, store := newResults(t)
 	first := commonMocks.NewDelivery("lab.command.plate-reader-1", commandData(t, job))
@@ -147,9 +147,9 @@ func TestServeBusyThenRunsOnRedelivery(t *testing.T) {
 
 func TestServeBusyOnEveryDelivery(t *testing.T) {
 	job := instrument.Job{JobID: "job-1", RunID: "run-1", StepName: "read"}
-	in := mocks.New(t, mocks.Options{DeviceID: "plate-reader-1", ProducesData: true}).
-		ExpectStates(job, mocks.StateRunning).
-		ExpectStates(job, mocks.StateRunning)
+	in := commonMocks.New(t, commonMocks.Options{DeviceID: "plate-reader-1", ProducesData: true}).
+		ExpectStates(job, commonMocks.StateRunning).
+		ExpectStates(job, commonMocks.StateRunning)
 	pub := commonMocks.NewPublisher()
 	store := commonMocks.NewStore("lab-data")
 	first := commonMocks.NewDelivery("lab.command.plate-reader-1", commandData(t, job))
