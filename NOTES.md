@@ -357,3 +357,28 @@ An earlier note said re-reading the plate reader was safe, and that replay would
 Result: S1 with `ACK_WAIT=10s` and a 10 s storage outage during the plate read gives FAIL. The read step ends `failed` with "completed job's data is missing or does not match the ledger". The run is `failed`, and the other six steps are completed.
 
 This confirms the adversarial review's data-loss finding (high severity). It is a correctness problem, not only a test gap. Open decision: retry the store in-process before giving up, and whether `data_lost` should be retryable.
+
+### Possible implementation: keeping plate reader data
+
+Not implemented. Recorded so the fix can be picked up later. Evidence: S1 and D2 on the plate reader both fail with `data_lost` (see the correction above).
+
+**Why the current code loses data.** The driver holds a measurement in memory, calls `store.Put`, and does not ack if `Put` fails. The measurement is gone when the handler returns. On redelivery, replay finds the ledger entry and its SHA, but there is no object and no data, so it publishes `data_lost`.
+
+**Why only a redelivery delay would not fix it.** Shortening the ack wait or adding a nak delay makes the retry come sooner, but replay still has nothing to store. The data has to survive until it is stored.
+
+**Options, in the order I would combine them:**
+
+1. **Spool the measurement before storing it.** When a read completes, write the bytes to the driver's local ledger directory (`/ledger`, already a volume) under the job ID, then `Put`. Replay reads the spool when the object is missing and retries the `Put`. This survives a failed store, a disconnect, and a driver restart. It is the fix that removes the loss.
+2. **Retry the `Put` in-process with backoff.** For example, three tries at 1, 2, and 4 seconds, before the handler gives up. This covers short outages without waiting for redelivery. It does not help a longer outage on its own, which is why option 1 is needed.
+3. **Make `data_lost` retryable for the plate reader only.** The plate reader reports `Retryable=true` (per the README), so a lost read can be repeated as a new attempt with a new job ID. This costs a physical read, which the README accepts for this device. It is the fallback when the spool is gone too (for example, a wiped volume).
+
+**What the decision needs.** Whether the local spool is acceptable (it adds a disk write per read), and whether re-reading is acceptable as the last resort (it doubles a read for that step).
+
+**Tests that would show it works:**
+
+- S1 with a 10 s outage during the read: the step completes after the store succeeds, and the stored object's SHA matches the instrument's ledger.
+- D2 on the plate reader: the same result.
+- A replay after a driver restart during the store: the spool is used and no new read happens.
+- A check that a re-read, if option 3 is used, gets a new job ID and a new attempt.
+
+**Limits to record.** The spool is on the driver's local volume, so losing that volume still means a re-read or a lost measurement. Option 3 covers that case only for the plate reader.
