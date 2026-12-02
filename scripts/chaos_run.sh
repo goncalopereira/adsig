@@ -107,15 +107,15 @@ collect() {
   local id=$1 since=$2
   run_json "$id" | jq . > "$OUT/run.json" 2>/dev/null
   curl -sf "$EXEC/runs/$id/timeline" | jq . > "$OUT/timeline.json" 2>/dev/null
-  docker compose exec -T postgres psql -U lab_admin -d executor_db \
+  "${COMPOSE[@]}" exec -T postgres psql -U lab_admin -d executor_db \
     -c "select name, device_id, status, attempts, retry_at, error from steps where run_id='$id' order by position" \
     > "$OUT/steps.txt" 2>&1
-  docker compose exec -T postgres psql -U lab_admin -d executor_db \
+  "${COMPOSE[@]}" exec -T postgres psql -U lab_admin -d executor_db \
     -c "select id, step_name, attempt, device_id, published_at from outbox where run_id='$id' order by id" \
     > "$OUT/outbox.txt" 2>&1
   for p in 7101 7102 7103; do curl -sf --max-time 5 "localhost:$p/status"; done | jq -s . > "$OUT/instruments.json" 2>/dev/null
-  docker compose logs --no-color --since "$since" executor > "$OUT/executor.log" 2>&1
-  docker compose logs --no-color --since "$since" liquid-handler-1 incubator-1 plate-reader-1 > "$OUT/drivers.log" 2>&1
+  "${COMPOSE[@]}" logs --no-color --since "$since" executor > "$OUT/executor.log" 2>&1
+  "${COMPOSE[@]}" logs --no-color --since "$since" liquid-handler-1 incubator-1 plate-reader-1 > "$OUT/drivers.log" 2>&1
 }
 
 summary() {
@@ -134,10 +134,10 @@ summary() {
 # reset: a full teardown, so no state from the previous row (database, ledgers,
 # queues, a device still busy) can change this one.
 reset_stack() {
-  say "teardown: docker compose down -v"
-  docker compose down -v --remove-orphans 2>&1 | tee -a "$LOG"
-  say "bring up: docker compose up -d --build"
-  docker compose up -d --build 2>&1 | tee -a "$LOG"
+  say "teardown: compose down -v (with the ack override)"
+  "${COMPOSE[@]}" down -v --remove-orphans 2>&1 | tee -a "$LOG"
+  say "bring up: compose up -d --build (with the ack override)"
+  "${COMPOSE[@]}" up -d --build 2>&1 | tee -a "$LOG"
   [ "${PIPESTATUS[0]}" -eq 0 ] || { say "the stack did not start"; return 1; }
   wait_ready
 }
@@ -150,9 +150,9 @@ wait_ready() {
   for i in $(seq 1 "$READY_TIMEOUT"); do
     ok=1
     curl -sf --max-time 3 "$EXEC/health" >/dev/null || ok=0
-    docker compose logs --no-color executor 2>/dev/null | grep -q "executor ready" || ok=0
+    "${COMPOSE[@]}" logs --no-color executor 2>/dev/null | grep -q "executor ready" || ok=0
     for svc in liquid-handler-1 incubator-1 plate-reader-1; do
-      docker compose logs --no-color "$svc" 2>/dev/null | grep -q "ready" || ok=0
+      "${COMPOSE[@]}" logs --no-color "$svc" 2>/dev/null | grep -q "ready" || ok=0
     done
     for p in 7101 7102 7103; do
       curl -sf --max-time 3 "localhost:$p/status" \
@@ -183,11 +183,40 @@ case "$ROW" in
   E6|S1) window "${1:-10}" ;;
   D1|D2|R) window "${2:-10}" ;;
 esac
+
+# ACK_WAIT sets how long JetStream waits for an ack before redelivering. It
+# reaches the containers through an override file, not the given compose file.
+ACK_WAIT=${ACK_WAIT:-5m}
+case "$ACK_WAIT" in
+  [0-9]*[smh]|[0-9]*ms) ;;
+  *) echo "ACK_WAIT must be a duration such as 10s or 5m, got '$ACK_WAIT'" >&2; exit 2 ;;
+esac
 STAMP=$(date +%Y%m%d-%H%M%S)
 OUT="results/$ROW-$STAMP"
 mkdir -p "$OUT"
 LOG="$OUT/log.txt"
 say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$LOG"; }
+
+# The override is kept with the row's evidence, so it is never picked up by
+# compose on its own, and every compose command in this row uses the same pair.
+OVERRIDE="$OUT/compose.ack.yml"
+cat > "$OVERRIDE" <<YAML
+services:
+  executor:
+    environment:
+      - ACK_WAIT=$ACK_WAIT
+  liquid-handler-1:
+    environment:
+      - ACK_WAIT=$ACK_WAIT
+  incubator-1:
+    environment:
+      - ACK_WAIT=$ACK_WAIT
+  plate-reader-1:
+    environment:
+      - ACK_WAIT=$ACK_WAIT
+YAML
+COMPOSE=(docker compose -f docker-compose.yml -f "$OVERRIDE")
+say "ack wait for this row: $ACK_WAIT (override: $OVERRIDE)"
 say "row $ROW: starting"
 reset_stack || { say "row $ROW: not run, the stack is not ready"; exit 1; }
 SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
