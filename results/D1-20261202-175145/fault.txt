@@ -1,0 +1,2 @@
+17:52:17 chaos: disconnect plate-reader-1 for 10s
+17:52:27 chaos: reconnect plate-reader-1

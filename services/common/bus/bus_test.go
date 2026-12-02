@@ -28,6 +28,20 @@ func TestBus(t *testing.T) {
 			require.Equal(t, 5*time.Minute, cfg.AckWait)
 			require.Equal(t, -1, cfg.MaxDeliver)
 		}},
+		{"ack wait is 5 minutes unless ACK_WAIT overrides it", func(t *testing.T) {
+			t.Setenv("ACK_WAIT", "")
+			require.Equal(t, 5*time.Minute, DurableConfig("d", "").AckWait)
+			t.Setenv("ACK_WAIT", "10s")
+			require.Equal(t, 10*time.Second, DurableConfig("d", "").AckWait)
+		}},
+		{"a bad ACK_WAIT is rejected at startup, not ignored", func(t *testing.T) {
+			t.Setenv("ACK_WAIT", "soon")
+			require.Error(t, ValidateAckWait())
+			t.Setenv("ACK_WAIT", "-5s")
+			require.Error(t, ValidateAckWait())
+			t.Setenv("ACK_WAIT", "30s")
+			require.NoError(t, ValidateAckWait())
+		}},
 		{"publisher sends to subject", func(t *testing.T) {
 			js := &mocks.FakeJetStream{}
 			p := JetStreamPublisher{JS: js}

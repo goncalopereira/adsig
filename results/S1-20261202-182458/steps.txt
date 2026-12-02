@@ -1,0 +1,11 @@
+        name        |    device_id     |  status   | attempts | retry_at |                            error                             
+--------------------+------------------+-----------+----------+----------+--------------------------------------------------------------
+ fill_sample_plate  | liquid-handler-1 | completed |        1 |          | 
+ incubate_samples   | incubator-1      | completed |        1 |          | 
+ fill_reagent_plate | liquid-handler-1 | completed |        1 |          | 
+ fill_buffer_plate  | liquid-handler-1 | completed |        1 |          | 
+ warm_reagent_plate | incubator-1      | completed |        1 |          | 
+ combine            | liquid-handler-1 | completed |        1 |          | 
+ read_plate         | plate-reader-1   | failed    |        1 |          | completed job's data is missing or does not match the ledger
+(7 rows)
+

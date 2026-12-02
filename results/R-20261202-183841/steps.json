@@ -1,0 +1,7 @@
+[{"name":"fill_sample_plate","device_id":"liquid-handler-1","status":"completed","attempts":1,"position":0}, 
+ {"name":"incubate_samples","device_id":"incubator-1","status":"completed","attempts":1,"position":1}, 
+ {"name":"fill_reagent_plate","device_id":"liquid-handler-1","status":"completed","attempts":1,"position":2}, 
+ {"name":"fill_buffer_plate","device_id":"liquid-handler-1","status":"completed","attempts":1,"position":3}, 
+ {"name":"warm_reagent_plate","device_id":"incubator-1","status":"completed","attempts":1,"position":4}, 
+ {"name":"combine","device_id":"liquid-handler-1","status":"completed","attempts":1,"position":5}, 
+ {"name":"read_plate","device_id":"plate-reader-1","status":"failed","attempts":1,"position":6}]

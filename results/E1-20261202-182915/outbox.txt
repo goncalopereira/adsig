@@ -1,0 +1,4 @@
+ id | step_name | attempt | device_id | published_at 
+----+-----------+---------+-----------+--------------
+(0 rows)
+

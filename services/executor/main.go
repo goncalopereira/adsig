@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/automata-tech/distributed-systems-interview/services/common/bus"
 	"github.com/automata-tech/distributed-systems-interview/services/common/config"
 	"log"
 	"net/http"
@@ -19,6 +20,9 @@ import (
 )
 
 func main() {
+	if err := bus.ValidateAckWait(); err != nil {
+		log.Fatal(err)
+	}
 	env, err := config.Require("DATABASE_URL", "NATS_URL", "S3_ENDPOINT", "S3_BUCKET")
 	if err != nil {
 		log.Fatal(err)

@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/automata-tech/distributed-systems-interview/services/common/bus"
 	"github.com/automata-tech/distributed-systems-interview/services/common/config"
 	"log"
 	"os"
@@ -58,6 +59,9 @@ func flag(name string, def bool) bool {
 }
 
 func main() {
+	if err := bus.ValidateAckWait(); err != nil {
+		log.Fatal(err)
+	}
 	env, err := config.Require("WORKER_ID", "NATS_URL", "S3_ENDPOINT", "S3_BUCKET")
 	if err != nil {
 		log.Fatal(err)

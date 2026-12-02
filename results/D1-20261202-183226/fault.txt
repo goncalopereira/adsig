@@ -1,0 +1,2 @@
+18:32:57 chaos: disconnect incubator-1 for 10s
+18:33:07 chaos: reconnect incubator-1

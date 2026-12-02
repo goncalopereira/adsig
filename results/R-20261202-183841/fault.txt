@@ -1,0 +1,4 @@
+18:39:12 chaos: random faults for 10s, seed 11
+18:39:20 chaos: storage down for 2s
+18:39:22 chaos: storage up
+18:39:22 chaos: random faults finished

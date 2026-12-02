@@ -220,3 +220,197 @@ Verified: unit tests and sqlmock tests, with the full suite passing under `-race
 Not verified yet: the `make_interval` wait, the `retry_at` guard on the start, `DueRetries`, and the `updated_at` triggers have only been checked against the fake repo and sqlmock. They have not been run against Postgres. The end-to-end check on the Docker stack (`HANG_PCT=100` with a short `HANG_DURATION`, and `INC_FAIL_PCT` with a fixed `CHAOS_SEED`) is still to do.
 
 The acceptance conflict still applies. Check 5 counts every attempt, so it fails if a retry happens. It is only run on a clean stack, with the fault settings at `0`.
+
+### Scenario matrix
+
+Scenarios the system must survive, grouped by the fault that causes them. "Checks" names the acceptance checks that the scenario affects: 1 run completed, 2 all steps completed, 3 dependency order, 4 parallel work overlapped, 5 no step ran twice, 6 record matches instruments, 7 data stored and matches. "Tested by" says how each is covered today. Nothing here has been run against the Docker stack.
+
+**Executor faults** (`chaos.sh kill executor`, `disconnect executor`)
+
+| # | Scenario | Expected record | Checks | Tested by |
+| --- | --- | --- | --- | --- |
+| E1 | Kill before any start | Run stays `pending` | none | Not tested |
+| E2 | Kill after the start commits, before the relay sends | Step `running`; the outbox row is sent on restart; command runs once | 1, 2 | Reasoned, not run |
+| E3 | Kill after the publish, before the row is marked published | Row is resent; the driver replays by job ID | 5 | Driver replay unit tested; executor side reasoned |
+| E4 | Kill while handling a result, before the ack | Result redelivered; `SetStepResult` may no-op; `advance` runs again | 1, 2 | Partly unit tested |
+| E5 | Kill while a retry waits | `retry_at` survives; relay resumes after restart | 1 | Not tested |
+| E6 | Disconnect the executor | Results queue in JetStream; relay retries sends after reconnect | 1 | Not tested |
+| E7 | Disconnect the executor during a hang | Waits, then applies the reported hang | 1 | Not tested |
+
+**Driver and instrument faults** (`chaos.sh disconnect <driver>`, `FAIL_PCT`, `HANG_PCT`)
+
+| # | Scenario | Expected record | Checks | Tested by |
+| --- | --- | --- | --- | --- |
+| D1 | Disconnect a driver before a command arrives | Step stays `running` until the driver returns; command redelivered | 1, 2 | Not tested |
+| D2 | Disconnect during a job | `Run` continues; result not acked; redelivered on reconnect; replayed without a second run | 5 | Driver replay unit tested; chaos not run |
+| D3 | Driver restart during a job | Ledger marks the job `hung`; driver reports from the ledger | 1, 2 | Unit tested |
+| D4 | Failure, retryable (incubator, plate reader) | Step waits 30 s, then attempt 2 | 5 (fails by design) | Unit and sqlmock; chaos not run |
+| D5 | Failure, not retryable (liquid handler) | Step and run `failed` | 1 | Unit tested |
+| D6 | Hang, retryable | Reported from the ledger; wait; attempt 2 | 5 (by design), 1 | Unit tested; chaos not run |
+| D7 | Hang, not retryable | Step and run `failed` after the hang | 1 | Unit tested |
+| D8 | Hang longer than the 5-minute ack timeout | Redeliveries during the hang, each refused with `ErrBusy` | none | Not tested |
+| D9 | Two retries on one step, each with a hang | Attempt 3, or failure at the limit; run may exceed 90 s | 1, 5 | Not tested |
+
+**Storage faults** (`chaos.sh storage-down`)
+
+| # | Scenario | Expected record | Checks | Tested by |
+| --- | --- | --- | --- | --- |
+| S1 | Storage down when a plate reader completes | `Put` fails; command not acked; on redelivery replay finds the ledger SHA but no object and publishes `data_lost`, so the step fails | 1, 2, 7 | Chaos run: FAIL, as predicted (`results/S1-20261202-182458`). Earlier note wrongly said replay stores the data; replay has no data to store. |
+| S2 | Storage down during a replay of a completed job | Recovery fails; redelivered until storage returns | 7 | Partly unit tested |
+| S3 | Object missing after completion | `DATA_LOST` published; step fails; not retryable | 1, 7 | Driver unit tested |
+
+**Combined and timing**
+
+| # | Scenario | Expected record | Checks | Tested by |
+| --- | --- | --- | --- | --- |
+| C1 | Cancel during a hang | Step and run `cancelled`; the late hang result is ignored | none | Unit tested |
+| C2 | Cancel during a retry wait | Waiting step cancelled and never sent | none | Unit tested |
+| C3 | Two parallel steps on different devices, one fails | The other keeps running; run fails when nothing is running | 4 | Scheduler unit tested |
+| C4 | Stale attempt result after a retry starts | Ignored; record unchanged | 5, 6 | Unit tested |
+| C5 | Two executors run the relay at once | `SKIP LOCKED` prevents a row being sent twice by the relay | 5 | Not tested |
+
+**What the scripts show**
+
+- `chaos.sh` covers executor, driver network, and storage faults only. The README names NATS and Postgres as unreliable, and neither has a fault in the script, so those scenarios can't be exercised with the given tooling.
+- `random` can disconnect the executor, which is the only fault that tests the relay's restart path. `kill` stops the executor without a graceful shutdown, so E2 and E5 are the real tests of the outbox.
+- Check 5 fails on any retry, including a successful one, so D4 and D6 fail it by design. The conflict recorded earlier applies to any chaos run with retries on.
+- The 90-second timeout in `acceptance.sh` is tight once retries are on. One hang with one retry adds about 60 seconds before the second attempt, and D9 can exceed 90 seconds and fail check 1 although the record is correct.
+- The seed for `random` fixes the fault schedule, but instrument faults use `CHAOS_SEED` separately, so a repeat run needs both set.
+
+**Gaps against the README**
+
+- The README requires the executor to survive NATS and Postgres failures, and the given scripts can't break either. Those rows stay untested.
+- The README's "what you did to break it" needs a reproduction for each scenario relied on. Only unit tests cover most rows today.
+- Check 5 conflicts with retries. Either the note explains why retries are right despite the check, or retries are disabled when that check runs.
+
+### Chaos runs: how they are run, and their gaps
+
+**How runs are made.** `scripts/chaos_run.sh` is the only way chaos is applied. Every fault goes through `scripts/chaos.sh`. `chaos_run.sh <row>` runs one matrix row; `chaos_run.sh all` runs every row the wrapper can drive, for every device, one after another, and writes `results/ALL-<timestamp>/index.md`.
+
+Each row:
+
+1. Tears the stack down (`docker compose down -v --remove-orphans`) and brings it up again (`docker compose up -d --build`).
+2. Waits, up to 180 s, until the executor is healthy and has logged that it is ready, each driver has logged that it is ready, and each instrument reports `busy: false`, `fail_pct: 0`, and `hang_pct: 0`. A row that does not become ready is not run.
+3. Creates and starts a run, then applies its fault. Each fault lasts 1 to 10 seconds, after readiness.
+4. Waits for the run to finish, up to 300 s.
+5. Saves the evidence (run, timeline, steps with attempts, outbox, instrument status, executor and driver logs) into `results/<row>-<timestamp>/`.
+
+Rows: E1, E4, E6, D1 and D2 for each of the three devices, S1, and R with seeds 7 and 11.
+
+**Which rows test retries.** None of the `chaos.sh` rows. A retry needs a failed or hung result, and `chaos.sh` can only cause kills, disconnects, and storage outages. Retry is tested only by the unit and sqlmock tests, and end to end only by the instrument fault rows (D4, D6, D9), which the wrapper does not drive.
+
+**Gaps.**
+
+- Nothing has been run against the Docker stack. The wrapper is syntax-checked and the code it drives is unit tested.
+- The instrument fault rows (D4 to D7, D9) are not run, because `chaos.sh` cannot inject them and the rule is to use the wrapper only.
+- Not in the matrix: E2, E3, E5, E7, D8, C5, S3, and any NATS or Postgres fault. The README names NATS and Postgres as unreliable, and no script breaks either.
+- No baseline row. Nothing runs without a fault, so a failure cannot be compared with a healthy stack.
+- `E1` is not a true kill-before-start. `chaos.sh kill` restarts the executor at once, so the executor is down only briefly.
+- The readiness check matches the log text "ready". A change to that text would make every row time out.
+- Expected outcomes are in this file, not in the script. A person compares the evidence with them.
+- Only the default workflow is used, and only two random seeds.
+- `results/` is untracked, so the evidence is not part of the repository or the PR.
+
+### Adversarial review: findings to decide on
+
+Read-only review of the code against industry practice. Nothing was run against the Docker stack, so each finding is marked as verified by reading or suspected.
+
+**High**
+
+1. **Every transient error waits out the 5-minute ack wait** (verified). Consumers use a 5-minute `AckWait` (`bus.go`), with no delayed nak or backoff for ordinary errors and no progress heartbeat. A driver cut off for 10 s, or an executor killed mid-handling, can leave a step stuck for about 5 minutes. The wrapper's 300 s timeout is the same length, so a recovering row can be reported as `timeout`. Decision needed: a short ack wait, delayed nak on retryable errors, or both.
+2. **A storage outage during a plate read can destroy good data** (verified). If `Put` fails, the message is not acked and the measurement exists only in memory. On redelivery, replay finds the ledger entry with a SHA but no stored object, publishes `data_lost`, and the step fails. This contradicts the README and the S1 note, which say re-reading is safe. Decision needed: retry the store in-process before giving up, and whether `data_lost` should be retryable.
+
+**Medium**
+
+3. **`StartRun` is not atomic, and nothing repairs a stuck run** (verified). The run is marked `running` in one transaction and dispatched in another. If the process dies in between, the run stays `running` with every step `pending`, and only a new start call resumes it. Decision needed: a periodic sweep of running runs with nothing in flight.
+4. **Bad messages are redelivered forever** (verified). Unprocessable results and commands are neither acked nor terminated, and `MaxDeliver` is unlimited. This can happen after a database reset that leaves NATS data behind. Decision needed: a finite `MaxDeliver` with a dead-letter subject, or `Term` for known-bad messages.
+5. **Cancel cannot stop a command already published** (verified). `CancelRun` deletes only unpublished outbox rows. A command already in the stream will still run on the instrument, so the physical record and the API record can diverge. This is recorded as a limit; a stop-before-run check in the driver would narrow it.
+6. **Possible lock-order inversion between cancel and step updates** (read only, not reproduced). The trigger that bumps the run on each step write means cancel (run, then steps) and a step result (step, then run) can lock in opposite orders. Fix would be to lock the run row first in every path.
+7. **The timeline reflects the executor's view, not the device's** (verified). `started_at` is stamped when the outbox row is written, so a disconnected device appears busy for the whole outage. Each retry overwrites the start time, and a hung attempt's time on the device is lost.
+
+**Low**
+
+8. **The 30-second retry wait is misjustified** (verified). The instrument is already free when the executor learns of a hang, so the wait is dead time. It also adds about 60 seconds to a hang followed by a retry, which exceeds the 90-second acceptance timeout. Decision needed: remove the wait, or justify it with backoff and jitter.
+9. **`advanceDue` stops at the first error** (verified). One run whose advance keeps failing starves every later due retry on each tick.
+10. **`updated_at` is not monotonic and every step write locks the run row** (verified). The triggers use transaction start time, so a late-committing transaction can write an older value. Every step write also takes the run row lock.
+11. **Results and outbox rows are never deleted** (verified). `LAB_RESULTS` has default limits retention, and published outbox rows are kept.
+12. **Two clocks decide retry timing** (verified). The Go clock decides whether a step is waiting; the database guard uses `now()`. Clock skew causes polling noise, not unsafe starts.
+
+**Chaos tooling**
+
+13. **No verdicts, so nothing can report a failure** (verified). `chaos_run.sh` always exits 0, and the `all` index records only the run status. Nothing checks dependency order, duplicate executions, or data integrity. E1 asserts nothing and never starts its run.
+14. **The random rows barely fire** (verified by re-running the generator). With `--for 10`, seed 7 gives one fault at about 7 s and seed 11 gives one 2-second storage outage that may miss the plate reader's write. With `--for` of 3 or less, no fault fires, and nothing records whether one did.
+15. **The readiness check can be wrong** (verified for the first part). Drivers log "ready" before they connect to NATS or create their consumer, so a row can start before its driver can receive. The log-based check may also fail spuriously under `pipefail` (suspected).
+16. **Failures are masked** (verified). Start calls are not checked, a timed-out wait falls through and applies the fault anyway, an empty run id is not caught, and HTTP calls have no time limit, so a poll can block well past the timeout while the executor is disconnected.
+17. **The `all` index can report the wrong row** (verified). If a row exits before creating its folder, the index picks up an older folder for that row.
+
+**Decisions needed before the next chaos run**
+
+- Ack wait and retry delay (findings 1, 8): these decide whether a 10-second outage recovers in seconds or minutes.
+- Storage retry and `data_lost` (finding 2): this is a correctness question for the plate reader, not just a test question.
+- Verdicts in the wrapper (finding 13): without them, a result file is not evidence.
+
+### Correction: storage and re-reading
+
+An earlier note said re-reading the plate reader was safe, and that replay would store the data on redelivery. That was wrong. Replay has only the ledger entry, not the measurement, so it cannot store anything. Storage was in the chaos matrix as row S1, but it was not run until later, and the earlier "unit tested" label covered only the replay path, not the outage.
+
+Result: S1 with `ACK_WAIT=10s` and a 10 s storage outage during the plate read gives FAIL. The read step ends `failed` with "completed job's data is missing or does not match the ledger". The run is `failed`, and the other six steps are completed.
+
+This confirms the adversarial review's data-loss finding (high severity). It is a correctness problem, not only a test gap. Open decision: retry the store in-process before giving up, and whether `data_lost` should be retryable.
+
+### Possible implementation: keeping plate reader data
+
+Not implemented. Recorded so the fix can be picked up later. Evidence: S1 and D2 on the plate reader both fail with `data_lost` (see the correction above).
+
+**Why the current code loses data.** The driver holds a measurement in memory, calls `store.Put`, and does not ack if `Put` fails. The measurement is gone when the handler returns. On redelivery, replay finds the ledger entry and its SHA, but there is no object and no data, so it publishes `data_lost`.
+
+**Why only a redelivery delay would not fix it.** Shortening the ack wait or adding a nak delay makes the retry come sooner, but replay still has nothing to store. The data has to survive until it is stored.
+
+**Options, in the order I would combine them:**
+
+1. **Spool the measurement before storing it.** When a read completes, write the bytes to the driver's local ledger directory (`/ledger`, already a volume) under the job ID, then `Put`. Replay reads the spool when the object is missing and retries the `Put`. This survives a failed store, a disconnect, and a driver restart. It is the fix that removes the loss.
+2. **Retry the `Put` in-process with backoff.** For example, three tries at 1, 2, and 4 seconds, before the handler gives up. This covers short outages without waiting for redelivery. It does not help a longer outage on its own, which is why option 1 is needed.
+3. **Make `data_lost` retryable for the plate reader only.** The plate reader reports `Retryable=true` (per the README), so a lost read can be repeated as a new attempt with a new job ID. This costs a physical read, which the README accepts for this device. It is the fallback when the spool is gone too (for example, a wiped volume).
+
+**What the decision needs.** Whether the local spool is acceptable (it adds a disk write per read), and whether re-reading is acceptable as the last resort (it doubles a read for that step).
+
+**Tests that would show it works:**
+
+- S1 with a 10 s outage during the read: the step completes after the store succeeds, and the stored object's SHA matches the instrument's ledger.
+- D2 on the plate reader: the same result.
+- A replay after a driver restart during the store: the spool is used and no new read happens.
+- A check that a re-read, if option 3 is used, gets a new job ID and a new attempt.
+
+**Limits to record.** The spool is on the driver's local volume, so losing that volume still means a re-read or a lost measurement. Option 3 covers that case only for the plate reader.
+
+### Origin of `data_lost`
+
+`data_lost` is ours. It is not in the first commit (`15d7049`): not in the README, not in the given code, and not in `messages.go`, which we added. The given `adapter.go` was a skeleton with `Serve` only, so the replay path and its `data_lost` branch are our design.
+
+The README asks that the record be true and that `data_ref` point to the stored data. It does not define a `data_lost` status or say what should happen when stored data is missing. That leaves the fix to our design. The S1 and D2 failures come from this design choice, not from a behaviour the exercise requires.
+
+### Chaos matrix results (`chaos_run.sh all`)
+
+Index: `results/ALL-20261202-182833/index.md`. The `ACK_WAIT` used for this run is not recorded, so treat the results as the default unless confirmed otherwise.
+
+| Row | Verdict | Status | Evidence |
+| --- | --- | --- | --- |
+| B (baseline, no fault) | NOT EXERCISED (expected) | completed | `results/B-20261202-182833` |
+| E1 (kill executor before start) | PASS | pending | `results/E1-20261202-182915` |
+| E4 (kill executor during a step) | PASS | completed | `results/E4-20261202-182948` |
+| E6 (disconnect executor, 10 s) | PASS | completed | `results/E6-20261202-183030` |
+| D1 liquid-handler-1 (before start) | PASS | completed | `results/D1-20261202-183125` |
+| D1 incubator-1 (before start) | PASS | completed | `results/D1-20261202-183226` |
+| D1 plate-reader-1 (before start) | PASS | completed | `results/D1-20261202-183316` |
+| D2 liquid-handler-1 (during step) | PASS | completed | `results/D2-20261202-183401` |
+| D2 incubator-1 (during step) | PASS | completed | `results/D2-20261202-183458` |
+| D2 plate-reader-1 (during read) | FAIL | failed (`data_lost`) | `results/D2-20261202-183549` |
+| S1 (storage down, 10 s, during read) | FAIL | failed (`data_lost`) | `results/S1-20261202-183636` |
+| R seed 7 (random, 10 s) | PASS | completed | `results/R-20261202-183758` |
+| R seed 11 (random, 10 s) | FAIL | failed (`data_lost`) | `results/R-20261202-183841` |
+
+**Reading the results.** The ten passing rows held under every fault they applied. The three failures share one cause: a read that succeeded on the instrument was lost because its data could not be stored. In D2 on the plate reader the disconnect also cut off storage. In R seed 11 the random schedule applied a 2-second storage outage during the read. In every failing row the other steps completed, with one execution and one attempt each.
+
+**What this shows.** The failures are in the data path for the plate reader, not in the messaging, retry, or recovery paths the other rows test. The rows that exercise the retry path were not run (instrument faults are not in `chaos.sh`), so retry is still verified only by unit and sqlmock tests.
+
+**Open.** The fix options are in "Possible implementation: keeping plate reader data" above. Re-running D2 on the plate reader, S1, and R seed 11 after the fix is the test for it.

@@ -1,0 +1,91 @@
+{
+  "run_id": "run-8d2903adfed2",
+  "status": "completed",
+  "steps": [
+    {
+      "data_ref": null,
+      "depends_on": [],
+      "device_id": "liquid-handler-1",
+      "end_offset_ms": 2023,
+      "error": null,
+      "name": "fill_sample_plate",
+      "start_offset_ms": 3,
+      "status": "completed"
+    },
+    {
+      "data_ref": null,
+      "depends_on": [
+        "fill_sample_plate"
+      ],
+      "device_id": "incubator-1",
+      "end_offset_ms": 4037,
+      "error": null,
+      "name": "incubate_samples",
+      "start_offset_ms": 2026,
+      "status": "completed"
+    },
+    {
+      "data_ref": null,
+      "depends_on": [
+        "fill_sample_plate"
+      ],
+      "device_id": "liquid-handler-1",
+      "end_offset_ms": 4039,
+      "error": null,
+      "name": "fill_reagent_plate",
+      "start_offset_ms": 2026,
+      "status": "completed"
+    },
+    {
+      "data_ref": null,
+      "depends_on": [
+        "fill_sample_plate"
+      ],
+      "device_id": "liquid-handler-1",
+      "end_offset_ms": 6055,
+      "error": null,
+      "name": "fill_buffer_plate",
+      "start_offset_ms": 4040,
+      "status": "completed"
+    },
+    {
+      "data_ref": null,
+      "depends_on": [
+        "fill_reagent_plate"
+      ],
+      "device_id": "incubator-1",
+      "end_offset_ms": 6053,
+      "error": null,
+      "name": "warm_reagent_plate",
+      "start_offset_ms": 4040,
+      "status": "completed"
+    },
+    {
+      "data_ref": null,
+      "depends_on": [
+        "incubate_samples",
+        "warm_reagent_plate",
+        "fill_buffer_plate"
+      ],
+      "device_id": "liquid-handler-1",
+      "end_offset_ms": 8065,
+      "error": null,
+      "name": "combine",
+      "start_offset_ms": 6057,
+      "status": "completed"
+    },
+    {
+      "data_ref": "s3://lab-data/runs/run-8d2903adfed2/steps/read_plate/run-8d2903adfed2-read_plate-1",
+      "depends_on": [
+        "combine"
+      ],
+      "device_id": "plate-reader-1",
+      "end_offset_ms": 10444,
+      "error": null,
+      "name": "read_plate",
+      "start_offset_ms": 8067,
+      "status": "completed"
+    }
+  ],
+  "total_duration_ms": 10446
+}

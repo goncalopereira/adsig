@@ -1,0 +1,16 @@
+row:      B
+run:      run-ee2dab959d64
+status:   completed
+expected: completed
+verdict:  NOT EXERCISED
+not exercised: no fault was applied
+steps:
+  fill_sample_plate  completed  attempts=1  liquid-handler-1
+  incubate_samples  completed  attempts=1  incubator-1
+  fill_reagent_plate  completed  attempts=1  liquid-handler-1
+  fill_buffer_plate  completed  attempts=1  liquid-handler-1
+  warm_reagent_plate  completed  attempts=1  incubator-1
+  combine  completed  attempts=1  liquid-handler-1
+  read_plate  completed  attempts=1  plate-reader-1
+instrument executions for this run:
+7
