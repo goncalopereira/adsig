@@ -13,3 +13,5 @@ Move required to common, and dataKey to messages.
 >use list of tests like in outcomes files for ease of use
 >Stream-manager seam so Start and connectStreams can be unit-tested. 
 >Test executor/nats.go with the bus fakes, including ack-only-on-nil. 
+>results and scheduler are the same - scheduler owns step orchestration and returns decision to service
+>move results to service and move dispatch to scheduler

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -12,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/automata-tech/distributed-systems-interview/services/common/bus"
+	"github.com/automata-tech/distributed-systems-interview/services/common/messages"
 	"github.com/automata-tech/distributed-systems-interview/services/common/storage"
 )
 
@@ -89,14 +91,7 @@ func (e *Executor) StartRun(ctx context.Context, runID string) (RunView, error) 
 	if _, err := e.repo.SetRunStatus(ctx, runID, RunPending, RunRunning); err != nil {
 		return RunView{}, fmt.Errorf("start run %s: %w", runID, err)
 	}
-	rv, err := e.GetRun(ctx, runID)
-	if err != nil {
-		return RunView{}, err
-	}
-	if rv.Status != RunRunning {
-		return rv, nil
-	}
-	if err := e.dispatchReady(ctx, rv); err != nil {
+	if err := e.advance(ctx, runID); err != nil {
 		return RunView{}, err
 	}
 	return e.GetRun(ctx, runID)
@@ -161,6 +156,39 @@ func runView(run runRecord, steps []stepRecord) RunView {
 		})
 	}
 	return rv
+}
+
+// stepOutcome maps a driver's result status to a step status. ok is false for a
+// status this executor does not know.
+func stepOutcome(driverStatus string) (status string, ok bool) {
+	switch driverStatus {
+	case messages.StatusCompleted:
+		return StepCompleted, true
+	case messages.StatusFailed, messages.StatusHung, messages.StatusDataLost:
+		return StepFailed, true
+	}
+	return "", false
+}
+
+// handleResult records one driver result on its step, then advances the run.
+// Unreadable results and unknown statuses are dropped, since redelivering them would never help.
+func (e *Executor) handleResult(ctx context.Context, data []byte) error {
+	var res messages.JobResult
+	if err := json.Unmarshal(data, &res); err != nil {
+		log.Printf("executor: dropping unreadable result: %v", err)
+		return nil
+	}
+	status, ok := stepOutcome(res.Status)
+	if !ok {
+		log.Printf("executor: dropping result with unknown status %q", res.Status)
+		return nil
+	}
+	// A result for a step that is no longer running changes nothing, but the run
+	// still advances, so a retry after a failed dispatch can finish the work.
+	if _, err := e.repo.SetStepResult(ctx, res.RunID, res.StepName, status, res.Error, res.DataRef); err != nil {
+		return err
+	}
+	return e.advance(ctx, res.RunID)
 }
 
 func randomHex(n int) string {
