@@ -11,6 +11,9 @@
 #   ./scripts/chaos_run.sh R [seed] [secs]           # random faults from chaos.sh
 #   ./scripts/chaos_run.sh all                       # every row above, for every device, one after another
 #
+# Each row starts from a full teardown (docker compose down -v) and waits until
+# every service is up and every instrument is idle.
+#
 # Every fault is applied by scripts/chaos.sh. This script only starts runs, waits
 # for the moment a fault needs, and reads the results back.
 set -uo pipefail
@@ -20,9 +23,10 @@ cd "$HERE/.."
 
 EXEC=${EXEC:-http://localhost:5002}
 TIMEOUT=${TIMEOUT:-300}
+READY_TIMEOUT=${READY_TIMEOUT:-180}
 CHAOS=./scripts/chaos.sh
 ROW=${1:-}
-[ -n "$ROW" ] || { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ -n "$ROW" ] || { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 shift
 
 # all: every row this wrapper can drive, for every device, one after another.
@@ -59,11 +63,6 @@ MATRIX
   exit 0
 fi
 
-STAMP=$(date +%Y%m%d-%H%M%S)
-OUT="results/$ROW-$STAMP"
-mkdir -p "$OUT"
-LOG="$OUT/log.txt"
-say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$LOG"; }
 
 create_run() {
   curl -sf -X POST "$EXEC/runs" -H 'Content-Type: application/json' -d '{}' | jq -r '.id'
@@ -129,8 +128,48 @@ summary() {
   } | tee "$OUT/summary.txt" | tee -a "$LOG"
 }
 
-SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+# reset: a full teardown, so no state from the previous row (database, ledgers,
+# queues, a device still busy) can change this one.
+reset_stack() {
+  say "teardown: docker compose down -v"
+  docker compose down -v --remove-orphans >> "$LOG" 2>&1
+  say "bring up: docker compose up -d --build"
+  docker compose up -d --build >> "$LOG" 2>&1 || { say "the stack did not start"; return 1; }
+  wait_ready
+}
+
+# wait_ready: every service has started, and every instrument is idle.
+wait_ready() {
+  local i ok svc p
+  for i in $(seq 1 "$READY_TIMEOUT"); do
+    ok=1
+    curl -sf --max-time 3 "$EXEC/health" >/dev/null || ok=0
+    docker compose logs --no-color executor 2>/dev/null | grep -q "executor ready" || ok=0
+    for svc in liquid-handler-1 incubator-1 plate-reader-1; do
+      docker compose logs --no-color "$svc" 2>/dev/null | grep -q "ready" || ok=0
+    done
+    for p in 7101 7102 7103; do
+      curl -sf --max-time 3 "localhost:$p/status" | jq -e '.busy == false' >/dev/null 2>&1 || ok=0
+    done
+    if [ "$ok" -eq 1 ]; then say "stack ready after ${i}s"; return 0; fi
+    sleep 1
+  done
+  say "stack not ready after ${READY_TIMEOUT}s"
+  return 1
+}
+
+case "$ROW" in
+  E1|E4|E6|D1|D2|S1|R) ;;
+  *) echo "unknown row '$ROW'. Instrument faults (D4-D7, D9) are not in chaos.sh and are not run here." >&2; exit 2 ;;
+esac
+STAMP=$(date +%Y%m%d-%H%M%S)
+OUT="results/$ROW-$STAMP"
+mkdir -p "$OUT"
+LOG="$OUT/log.txt"
+say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$LOG"; }
 say "row $ROW: starting"
+reset_stack || { say "row $ROW: not run, the stack is not ready"; exit 1; }
+SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 case "$ROW" in
   E1)
