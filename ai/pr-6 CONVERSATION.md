@@ -1,0 +1,1 @@
+>can we map graphql to api

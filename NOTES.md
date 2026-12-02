@@ -110,3 +110,17 @@ Where the two can drift, and how we guard it:
 The rule: the executor's data and status rules live in the core. Each interface only translates. Anything duplicated gets a parity test.
 
 Mounting: `/graphql` is added in `main.go` in front of `api.Routes()`. `api.go` is not changed, since it is a fixed contract.
+
+### Known difference: start before the executor has started
+
+Calling start before `Executor.Start` has run returns different results on the two interfaces:
+
+- HTTP `POST /runs/{id}/start`: 500. `writeError` has no case for `errNotStarted`, so it falls through to the default.
+- GraphQL `startRun`: `FAILED_PRECONDITION`.
+
+`api.go` is a fixed contract, so the HTTP side stays as it is. The GraphQL side keeps the code from the roadmap. The parity test `TestParityStartBeforeStart` asserts both results, so the difference is visible in the test suite.
+
+### Tests for the GraphQL layer
+
+- `graphql_test.go`: each operation and error code, through the GraphQL handler, against the executor fake.
+- `graphql_parity_test.go`: the same operation through the HTTP route and the GraphQL handler, with the results compared field by field. Covers run, runs, timeline offsets, workflows, createRun with the default and with an unknown name, not-found on start and cancel, and the start and cancel results.

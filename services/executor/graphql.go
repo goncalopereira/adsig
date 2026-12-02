@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net/http"
 
+	"github.com/99designs/gqlgen/graphql/handler"
+	"github.com/99designs/gqlgen/graphql/handler/transport"
 	"github.com/vektah/gqlparser/v2/gqlerror"
 )
 
@@ -137,4 +140,12 @@ func toWorkflows(set *WorkflowSet) ([]*Workflow, error) {
 		out = append(out, &Workflow{Name: name, IsDefault: name == set.Default(), Steps: names})
 	}
 	return out, nil
+}
+
+// NewGraphQLHandler serves the schema at /graphql. Only POST is accepted: the
+// client sends a query in the body, and there are no subscriptions to upgrade.
+func NewGraphQLHandler(r *Resolver) http.Handler {
+	srv := handler.New(NewExecutableSchema(Config{Resolvers: r}))
+	srv.AddTransport(transport.POST{})
+	return srv
 }
