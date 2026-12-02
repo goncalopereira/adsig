@@ -30,3 +30,19 @@ CREATE TABLE steps (
     data_ref    TEXT,
     PRIMARY KEY (run_id, name)
 );
+
+-- Commands waiting to be published to a driver. A row is written in the same
+-- transaction as the step's move to running, and the relay marks it published
+-- only after the publish succeeds.
+CREATE TABLE outbox (
+    id           BIGSERIAL   PRIMARY KEY,
+    run_id       TEXT        NOT NULL,
+    step_name    TEXT        NOT NULL,
+    device_id    TEXT        NOT NULL,
+    job_id       TEXT        NOT NULL,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    published_at TIMESTAMPTZ,
+    FOREIGN KEY (run_id, step_name) REFERENCES steps(run_id, name)
+);
+
+CREATE INDEX outbox_unpublished ON outbox (id) WHERE published_at IS NULL;

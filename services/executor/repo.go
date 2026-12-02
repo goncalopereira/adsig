@@ -145,7 +145,7 @@ func (r pgRepo) SetRunStatus(ctx context.Context, runID, from, to string) (bool,
 	res, err := r.db.ExecContext(ctx,
 		`UPDATE runs SET status = $1,
 		        started_at  = CASE WHEN $1 = 'running' THEN now() ELSE started_at END,
-		        finished_at = CASE WHEN $1 IN ('completed', 'failed') THEN now() ELSE finished_at END
+		        finished_at = CASE WHEN $1 IN ('completed', 'failed', 'cancelled') THEN now() ELSE finished_at END
 		   WHERE id = $2 AND status = $3`,
 		to, runID, from)
 	if err != nil {
