@@ -58,6 +58,7 @@ if [ "$ROW" = "all" ]; then
     st=$(sed -n 's/^status: *//p' "$dir/summary.txt" 2>/dev/null)
     echo "| $spec | ${v:-no verdict} | ${st:-no status} | $dir |" >> "$ALL/index.md"
   done 3<<'MATRIX'
+B
 E1
 E4
 E6
