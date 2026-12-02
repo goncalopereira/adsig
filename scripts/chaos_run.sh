@@ -133,9 +133,10 @@ summary() {
 # queues, a device still busy) can change this one.
 reset_stack() {
   say "teardown: docker compose down -v"
-  docker compose down -v --remove-orphans >> "$LOG" 2>&1
+  docker compose down -v --remove-orphans 2>&1 | tee -a "$LOG"
   say "bring up: docker compose up -d --build"
-  docker compose up -d --build >> "$LOG" 2>&1 || { say "the stack did not start"; return 1; }
+  docker compose up -d --build 2>&1 | tee -a "$LOG"
+  [ "${PIPESTATUS[0]}" -eq 0 ] || { say "the stack did not start"; return 1; }
   wait_ready
 }
 
