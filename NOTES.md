@@ -220,3 +220,65 @@ Verified: unit tests and sqlmock tests, with the full suite passing under `-race
 Not verified yet: the `make_interval` wait, the `retry_at` guard on the start, `DueRetries`, and the `updated_at` triggers have only been checked against the fake repo and sqlmock. They have not been run against Postgres. The end-to-end check on the Docker stack (`HANG_PCT=100` with a short `HANG_DURATION`, and `INC_FAIL_PCT` with a fixed `CHAOS_SEED`) is still to do.
 
 The acceptance conflict still applies. Check 5 counts every attempt, so it fails if a retry happens. It is only run on a clean stack, with the fault settings at `0`.
+
+### Scenario matrix
+
+Scenarios the system must survive, grouped by the fault that causes them. "Checks" names the acceptance checks that the scenario affects: 1 run completed, 2 all steps completed, 3 dependency order, 4 parallel work overlapped, 5 no step ran twice, 6 record matches instruments, 7 data stored and matches. "Tested by" says how each is covered today. Nothing here has been run against the Docker stack.
+
+**Executor faults** (`chaos.sh kill executor`, `disconnect executor`)
+
+| # | Scenario | Expected record | Checks | Tested by |
+| --- | --- | --- | --- | --- |
+| E1 | Kill before any start | Run stays `pending` | none | Not tested |
+| E2 | Kill after the start commits, before the relay sends | Step `running`; the outbox row is sent on restart; command runs once | 1, 2 | Reasoned, not run |
+| E3 | Kill after the publish, before the row is marked published | Row is resent; the driver replays by job ID | 5 | Driver replay unit tested; executor side reasoned |
+| E4 | Kill while handling a result, before the ack | Result redelivered; `SetStepResult` may no-op; `advance` runs again | 1, 2 | Partly unit tested |
+| E5 | Kill while a retry waits | `retry_at` survives; relay resumes after restart | 1 | Not tested |
+| E6 | Disconnect the executor | Results queue in JetStream; relay retries sends after reconnect | 1 | Not tested |
+| E7 | Disconnect the executor during a hang | Waits, then applies the reported hang | 1 | Not tested |
+
+**Driver and instrument faults** (`chaos.sh disconnect <driver>`, `FAIL_PCT`, `HANG_PCT`)
+
+| # | Scenario | Expected record | Checks | Tested by |
+| --- | --- | --- | --- | --- |
+| D1 | Disconnect a driver before a command arrives | Step stays `running` until the driver returns; command redelivered | 1, 2 | Not tested |
+| D2 | Disconnect during a job | `Run` continues; result not acked; redelivered on reconnect; replayed without a second run | 5 | Driver replay unit tested; chaos not run |
+| D3 | Driver restart during a job | Ledger marks the job `hung`; driver reports from the ledger | 1, 2 | Unit tested |
+| D4 | Failure, retryable (incubator, plate reader) | Step waits 30 s, then attempt 2 | 5 (fails by design) | Unit and sqlmock; chaos not run |
+| D5 | Failure, not retryable (liquid handler) | Step and run `failed` | 1 | Unit tested |
+| D6 | Hang, retryable | Reported from the ledger; wait; attempt 2 | 5 (by design), 1 | Unit tested; chaos not run |
+| D7 | Hang, not retryable | Step and run `failed` after the hang | 1 | Unit tested |
+| D8 | Hang longer than the 5-minute ack timeout | Redeliveries during the hang, each refused with `ErrBusy` | none | Not tested |
+| D9 | Two retries on one step, each with a hang | Attempt 3, or failure at the limit; run may exceed 90 s | 1, 5 | Not tested |
+
+**Storage faults** (`chaos.sh storage-down`)
+
+| # | Scenario | Expected record | Checks | Tested by |
+| --- | --- | --- | --- | --- |
+| S1 | Storage down when a plate reader completes | `Put` fails; command not acked; replay stores the data on redelivery | 7 if storage is still down at check time | Driver unit tested (replay); chaos not run |
+| S2 | Storage down during a replay of a completed job | Recovery fails; redelivered until storage returns | 7 | Partly unit tested |
+| S3 | Object missing after completion | `DATA_LOST` published; step fails; not retryable | 1, 7 | Driver unit tested |
+
+**Combined and timing**
+
+| # | Scenario | Expected record | Checks | Tested by |
+| --- | --- | --- | --- | --- |
+| C1 | Cancel during a hang | Step and run `cancelled`; the late hang result is ignored | none | Unit tested |
+| C2 | Cancel during a retry wait | Waiting step cancelled and never sent | none | Unit tested |
+| C3 | Two parallel steps on different devices, one fails | The other keeps running; run fails when nothing is running | 4 | Scheduler unit tested |
+| C4 | Stale attempt result after a retry starts | Ignored; record unchanged | 5, 6 | Unit tested |
+| C5 | Two executors run the relay at once | `SKIP LOCKED` prevents a row being sent twice by the relay | 5 | Not tested |
+
+**What the scripts show**
+
+- `chaos.sh` covers executor, driver network, and storage faults only. The README names NATS and Postgres as unreliable, and neither has a fault in the script, so those scenarios can't be exercised with the given tooling.
+- `random` can disconnect the executor, which is the only fault that tests the relay's restart path. `kill` stops the executor without a graceful shutdown, so E2 and E5 are the real tests of the outbox.
+- Check 5 fails on any retry, including a successful one, so D4 and D6 fail it by design. The conflict recorded earlier applies to any chaos run with retries on.
+- The 90-second timeout in `acceptance.sh` is tight once retries are on. One hang with one retry adds about 60 seconds before the second attempt, and D9 can exceed 90 seconds and fail check 1 although the record is correct.
+- The seed for `random` fixes the fault schedule, but instrument faults use `CHAOS_SEED` separately, so a repeat run needs both set.
+
+**Gaps against the README**
+
+- The README requires the executor to survive NATS and Postgres failures, and the given scripts can't break either. Those rows stay untested.
+- The README's "what you did to break it" needs a reproduction for each scenario relied on. Only unit tests cover most rows today.
+- Check 5 conflicts with retries. Either the note explains why retries are right despite the check, or retries are disabled when that check runs.
