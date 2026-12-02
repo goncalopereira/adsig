@@ -2,13 +2,21 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"log"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/automata-tech/distributed-systems-interview/services/common/storage"
 	"github.com/automata-tech/distributed-systems-interview/services/driver/instrument"
 )
+
+var errDataLost = errors.New("completed job's data is missing or does not match the ledger")
 
 // Serve is the driver side of the work. This file is yours.
 //
@@ -18,8 +26,239 @@ import (
 //
 // The instrument is in instrument/instrument.go. Read it, but do not change it.
 func Serve(ctx context.Context, inst *instrument.Instrument, nc *nats.Conn, st *storage.Storage) error {
-	// TODO
-	log.Printf("driver %s: nothing connects this instrument to anything yet", inst.DeviceID())
+	js, err := jetstream.New(nc)
+	if err != nil {
+		return err
+	}
+	cons, err := js.CreateOrUpdateConsumer(ctx, commandStream, commandConsumerConfig(inst.DeviceID()))
+	if err != nil {
+		return err
+	}
+	return serveWith(ctx, jsConsumer{cons: cons}, inst, jsPublisher{js: js}, st)
+}
+
+// Instrument is the part of the instrument the driver uses. The real
+// *instrument.Instrument and mocks.Instrument both satisfy it.
+type Instrument interface {
+	Run(ctx context.Context, job instrument.Job) (instrument.Outcome, error)
+	Status() instrument.Status
+	DeviceID() string
+	FailuresRetryable() bool
+}
+
+// Publisher sends a result to a subject.
+type Publisher interface {
+	Publish(ctx context.Context, subject string, data []byte) error
+}
+
+// Store keeps measurement data and returns its ref.
+type Store interface {
+	Put(ctx context.Context, key string, data []byte) (string, error)
+	Get(ctx context.Context, key string) ([]byte, error)
+	Exists(ctx context.Context, key string) (bool, error)
+	Ref(key string) string
+}
+
+var (
+	_ Instrument = (*instrument.Instrument)(nil)
+)
+
+func serveWith(ctx context.Context, cons consumer, in Instrument, pub Publisher, store Store) error {
+	stop, err := cons.Consume(func(d Delivery) {
+		cmd, err := validateCommand(d.Data())
+		if err != nil {
+			log.Printf("driver %s: terminating command: %v", in.DeviceID(), err)
+			d.Term()
+			return
+		}
+		// The consumer filters by subject, but the payload's device is what the
+		// command says to run on. A mismatch is acked so it is not redelivered
+		// to this driver, and never run here.
+		if cmd.Device != in.DeviceID() {
+			d.Ack()
+			return
+		}
+		err = handleCommand(ctx, in, pub, store, cmd)
+		if err != nil {
+			log.Printf("driver %s: job %s: %v", in.DeviceID(), cmd.JobID, err)
+		}
+		settle(d, err)
+	})
+	if err != nil {
+		return err
+	}
+	defer stop()
 	<-ctx.Done()
 	return ctx.Err()
+}
+
+// settle decides the delivery's fate from the outcome of handleCommand.
+// Anything other than success or a busy instrument is left unacked for redelivery.
+func settle(d Delivery, err error) {
+	switch {
+	case err == nil:
+		d.Ack()
+	case errors.Is(err, instrument.ErrBusy):
+		d.Nak(busyRetryDelay)
+	}
+}
+
+func validateCommand(data []byte) (JobCommand, error) {
+	var cmd JobCommand
+	if err := json.Unmarshal(data, &cmd); err != nil {
+		return JobCommand{}, fmt.Errorf("unreadable command: %w", err)
+	}
+	required := []struct{ name, value string }{
+		{"job_id", cmd.JobID},
+		{"run_id", cmd.RunID},
+		{"step_name", cmd.StepName},
+		{"device", cmd.Device},
+	}
+	for _, f := range required {
+		if f.value == "" {
+			return JobCommand{}, fmt.Errorf("missing %s", f.name)
+		}
+	}
+	return cmd, nil
+}
+
+// handleCommand admits one command: refuses it while the instrument is busy,
+// replays it from the ledger if the job already has an execution, and runs it otherwise.
+func handleCommand(ctx context.Context, in Instrument, pub Publisher, store Store, cmd JobCommand) error {
+	st := in.Status()
+	if st.Busy {
+		return fmt.Errorf("%w: %s is busy with %s", instrument.ErrBusy, in.DeviceID(), st.CurrentJobID)
+	}
+	if prior, ok := latestExecution(st, cmd.JobID); ok {
+		return replay(ctx, in, pub, store, cmd, prior)
+	}
+	return runFresh(ctx, in, pub, store, cmd)
+}
+
+// runFresh runs the job, confirms the ledger recorded the outcome Run reported,
+// stores any data, and publishes the result.
+func runFresh(ctx context.Context, in Instrument, pub Publisher, store Store, cmd JobCommand) error {
+	out, err := in.Run(ctx, jobOf(cmd))
+	if err != nil {
+		return err
+	}
+	exec, err := ledgerEntry(in, cmd.JobID)
+	if err != nil {
+		return err
+	}
+	if want := outcomeOf(out); exec.Outcome != want {
+		return fmt.Errorf("job %s: instrument says %s, outcome was %s", cmd.JobID, exec.Outcome, want)
+	}
+	var dataRef string
+	if exec.Outcome == instrument.OutcomeCompleted && len(out.Data) > 0 {
+		if dataRef, err = store.Put(ctx, dataKey(cmd), out.Data); err != nil {
+			return err
+		}
+	}
+	return publishOutcome(ctx, in, pub, cmd, exec, dataRef)
+}
+
+// replay publishes what the ledger already holds for a job, without running it again.
+func replay(ctx context.Context, in Instrument, pub Publisher, store Store, cmd JobCommand, prior instrument.Execution) error {
+	if prior.Outcome != instrument.OutcomeCompleted || prior.DataSHA256 == nil {
+		return publishOutcome(ctx, in, pub, cmd, prior, "")
+	}
+	ref, err := recoverData(ctx, store, cmd, *prior.DataSHA256)
+	switch {
+	case errors.Is(err, errDataLost):
+		res := baseResult(in, cmd)
+		res.Status = statusDataLost
+		res.Error = err.Error()
+		return publishResult(ctx, pub, res)
+	case err != nil:
+		return err
+	}
+	return publishOutcome(ctx, in, pub, cmd, prior, ref)
+}
+
+// recoverData finds a completed job's stored data and checks it against the ledger digest.
+func recoverData(ctx context.Context, store Store, cmd JobCommand, wantSHA string) (string, error) {
+	key := dataKey(cmd)
+	ok, err := store.Exists(ctx, key)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", errDataLost
+	}
+	data, err := store.Get(ctx, key)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	if hex.EncodeToString(sum[:]) != wantSHA {
+		return "", errDataLost
+	}
+	return store.Ref(key), nil
+}
+
+func jobOf(cmd JobCommand) instrument.Job {
+	return instrument.Job{JobID: cmd.JobID, RunID: cmd.RunID, StepName: cmd.StepName}
+}
+
+func outcomeOf(out instrument.Outcome) string {
+	if out.Error != "" {
+		return instrument.OutcomeFailed
+	}
+	return instrument.OutcomeCompleted
+}
+
+// ledgerEntry reads the job's latest execution from the instrument's ledger now.
+func ledgerEntry(in Instrument, jobID string) (instrument.Execution, error) {
+	exec, ok := latestExecution(in.Status(), jobID)
+	if !ok {
+		return instrument.Execution{}, fmt.Errorf("job %s: no ledger entry", jobID)
+	}
+	return exec, nil
+}
+
+func latestExecution(st instrument.Status, jobID string) (instrument.Execution, bool) {
+	for i := len(st.Executions) - 1; i >= 0; i-- {
+		if st.Executions[i].JobID == jobID {
+			return st.Executions[i], true
+		}
+	}
+	return instrument.Execution{}, false
+}
+
+// publishOutcome is the only place a ledger execution becomes a published result.
+func publishOutcome(ctx context.Context, in Instrument, pub Publisher, cmd JobCommand, exec instrument.Execution, dataRef string) error {
+	res := baseResult(in, cmd)
+	res.DataRef = dataRef
+	switch exec.Outcome {
+	case instrument.OutcomeCompleted:
+		res.Status = statusCompleted
+	case instrument.OutcomeFailed:
+		res.Status = statusFailed
+		res.Error = exec.Error
+		res.Retryable = in.FailuresRetryable()
+	case instrument.OutcomeHung:
+		res.Status = statusHung
+		res.Error = exec.Error
+	default:
+		return fmt.Errorf("job %s: previous execution ended %s", cmd.JobID, exec.Outcome)
+	}
+	return publishResult(ctx, pub, res)
+}
+
+func baseResult(in Instrument, cmd JobCommand) JobResult {
+	return JobResult{
+		JobID:    cmd.JobID,
+		RunID:    cmd.RunID,
+		StepName: cmd.StepName,
+		Device:   in.DeviceID(),
+	}
+}
+
+func publishResult(ctx context.Context, pub Publisher, res JobResult) error {
+	data, err := json.Marshal(res)
+	if err != nil {
+		return err
+	}
+	return pub.Publish(ctx, resultSubject(res.Device), data)
 }
