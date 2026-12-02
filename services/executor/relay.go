@@ -26,6 +26,9 @@ func (e *Executor) runRelay(ctx context.Context) {
 		case <-e.wake:
 		case <-ticker.C:
 		}
+		if err := e.advanceDue(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("executor: relay: retries: %v", err)
+		}
 		if err := e.dispatchPending(ctx); err != nil && ctx.Err() == nil {
 			log.Printf("executor: relay: %v", err)
 		}

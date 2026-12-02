@@ -25,6 +25,8 @@ CREATE TABLE steps (
     device_id   TEXT        NOT NULL,
     depends_on  TEXT[]      NOT NULL DEFAULT '{}',
     status      TEXT        NOT NULL DEFAULT 'pending',
+    attempts    INT         NOT NULL DEFAULT 0,
+    retry_at    TIMESTAMPTZ,
     started_at  TIMESTAMPTZ,
     finished_at TIMESTAMPTZ,
     error       TEXT,
@@ -40,6 +42,7 @@ CREATE TABLE outbox (
     run_id       TEXT        NOT NULL,
     step_name    TEXT        NOT NULL,
     device_id    TEXT        NOT NULL,
+    attempt      INT         NOT NULL,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
     published_at TIMESTAMPTZ,
     FOREIGN KEY (run_id, step_name) REFERENCES steps(run_id, name)

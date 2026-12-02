@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -232,4 +234,107 @@ func TestCancelClearsUnsentCommands(t *testing.T) {
 
 	require.Empty(t, repo.pending)
 	require.Empty(t, pub.Published, "a cancelled step's command is never sent")
+}
+
+func TestStaleAttemptResultIsIgnored(t *testing.T) {
+	read := stepRow{Name: "read", DeviceID: "plate-reader-1", DependsOn: []string{}, Status: StepRunning, Attempts: 2}
+	repo := &fakeRepo{run: runRow{ID: "run-1", Status: RunRunning}, steps: []stepRow{read}}
+	pub := commonMocks.NewPublisher()
+	pub.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+	ex := &Executor{repo: repo, pub: pub}
+
+	data, err := json.Marshal(messages.JobResult{
+		JobID: "run-1-read-1", RunID: "run-1", StepName: "read", Device: "plate-reader-1",
+		Status: messages.StatusCompleted, Attempt: 1,
+	})
+	require.NoError(t, err)
+	require.NoError(t, ex.handleResult(context.Background(), data))
+
+	require.Equal(t, StepRunning, repo.steps[0].Status, "attempt 1 is superseded by attempt 2")
+	require.Equal(t, RunRunning, repo.run.Status)
+}
+
+func retryResult(status string, attempt int, retryable bool) []byte {
+	data, _ := json.Marshal(messages.JobResult{
+		JobID: fmt.Sprintf("run-1-read-%d", attempt), RunID: "run-1", StepName: "read", Device: "plate-reader-1",
+		Status: status, Error: "instrument error during read", Retryable: retryable, Attempt: attempt,
+	})
+	return data
+}
+
+func TestRetryableFailureWaitsThenStartsNextAttempt(t *testing.T) {
+	for _, status := range []string{messages.StatusFailed, messages.StatusHung} {
+		t.Run(status, func(t *testing.T) {
+			read := stepRow{Name: "read", DeviceID: "plate-reader-1", DependsOn: []string{}, Status: StepRunning, Attempts: 1}
+			repo := &fakeRepo{run: runRow{ID: "run-1", Status: RunRunning}, steps: []stepRow{read}}
+			pub := commonMocks.NewPublisher()
+			pub.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+			ex := &Executor{repo: repo, pub: pub}
+
+			require.NoError(t, ex.handleResult(context.Background(), retryResult(status, 1, true)))
+			require.NoError(t, ex.dispatchPending(context.Background()))
+
+			require.Equal(t, StepPending, repo.steps[0].Status, "the step waits, visibly pending")
+			require.NotNil(t, repo.steps[0].RetryAt)
+			require.Equal(t, 1, repo.steps[0].Attempts, "nothing has started yet")
+			require.Equal(t, RunRunning, repo.run.Status, "a waiting retry keeps the run going")
+			require.Empty(t, pub.Published)
+
+			past := time.Now().Add(-time.Second)
+			repo.steps[0].RetryAt = &past
+			require.NoError(t, ex.advanceDue(context.Background()))
+			require.NoError(t, ex.dispatchPending(context.Background()))
+
+			require.Equal(t, 2, repo.steps[0].Attempts)
+			require.Equal(t, StepRunning, repo.steps[0].Status)
+			require.Len(t, pub.Published, 1)
+			var cmd messages.JobCommand
+			require.NoError(t, json.Unmarshal(pub.Published[0].Data, &cmd))
+			require.Equal(t, messages.JobCommand{JobID: "run-1-read-2", RunID: "run-1", StepName: "read", Device: "plate-reader-1", Attempt: 2}, cmd)
+		})
+	}
+}
+
+func TestRetryLimitFailsTheRun(t *testing.T) {
+	read := stepRow{Name: "read", DeviceID: "plate-reader-1", DependsOn: []string{}, Status: StepRunning, Attempts: maxAttempts}
+	repo := &fakeRepo{run: runRow{ID: "run-1", Status: RunRunning}, steps: []stepRow{read}}
+	pub := commonMocks.NewPublisher()
+	pub.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+	ex := &Executor{repo: repo, pub: pub}
+
+	require.NoError(t, ex.handleResult(context.Background(), retryResult(messages.StatusFailed, maxAttempts, true)))
+	require.NoError(t, ex.dispatchPending(context.Background()))
+
+	require.Equal(t, StepFailed, repo.steps[0].Status)
+	require.Equal(t, RunFailed, repo.run.Status)
+	require.Empty(t, pub.Published)
+}
+
+func TestNonRetryableFailureFailsTheRun(t *testing.T) {
+	read := stepRow{Name: "read", DeviceID: "liquid-handler-1", DependsOn: []string{}, Status: StepRunning, Attempts: 1}
+	repo := &fakeRepo{run: runRow{ID: "run-1", Status: RunRunning}, steps: []stepRow{read}}
+	pub := commonMocks.NewPublisher()
+	pub.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+	ex := &Executor{repo: repo, pub: pub}
+
+	require.NoError(t, ex.handleResult(context.Background(), retryResult(messages.StatusFailed, 1, false)))
+
+	require.Equal(t, StepFailed, repo.steps[0].Status)
+	require.Equal(t, RunFailed, repo.run.Status)
+}
+
+func TestCancelDuringRetryPublishesNothing(t *testing.T) {
+	read := stepRow{Name: "read", DeviceID: "plate-reader-1", DependsOn: []string{}, Status: StepRunning, Attempts: 1}
+	repo := &fakeRepo{run: runRow{ID: "run-1", Status: RunRunning}, steps: []stepRow{read}}
+	pub := commonMocks.NewPublisher()
+	pub.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+	ex := &Executor{repo: repo, pub: pub}
+
+	require.NoError(t, ex.handleResult(context.Background(), retryResult(messages.StatusFailed, 1, true)))
+	_, err := ex.CancelRun(context.Background(), "run-1")
+	require.NoError(t, err)
+	require.NoError(t, ex.dispatchPending(context.Background()))
+
+	require.Equal(t, StepCancelled, repo.steps[0].Status)
+	require.Empty(t, pub.Published, "a cancelled run never sends its retry")
 }

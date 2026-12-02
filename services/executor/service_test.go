@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"testing"
+	"time"
 
 	commonMocks "github.com/automata-tech/distributed-systems-interview/services/common/mocks"
 	"github.com/stretchr/testify/mock"
@@ -35,10 +36,13 @@ func (f *fakeRepo) ApplyDecision(ctx context.Context, runID string, d Decision) 
 	for _, st := range d.Starts {
 		for i := range f.steps {
 			s := &f.steps[i]
-			if s.Name == st.Name && s.Status == StepPending {
+			if s.Name == st.Name && s.Status == StepPending && (s.RetryAt == nil || !s.RetryAt.After(time.Now())) {
 				s.Status = StepRunning
+				s.Attempts++
+				s.Error = nil
+				s.RetryAt = nil
 				f.nextID++
-				rows = append(rows, outboxRow{ID: f.nextID, RunID: runID, StepName: s.Name, DeviceID: s.DeviceID})
+				rows = append(rows, outboxRow{ID: f.nextID, RunID: runID, StepName: s.Name, DeviceID: s.DeviceID, Attempt: s.Attempts})
 				break
 			}
 		}
@@ -48,6 +52,19 @@ func (f *fakeRepo) ApplyDecision(ctx context.Context, runID string, d Decision) 
 		f.run.Status = d.RunStatus
 	}
 	return rows, nil
+}
+
+// DueRetries reports the run when a waiting step's wait has passed.
+func (f *fakeRepo) DueRetries(ctx context.Context) ([]string, error) {
+	if f.run.Status != RunRunning {
+		return nil, nil
+	}
+	for _, s := range f.steps {
+		if s.Status == StepPending && s.RetryAt != nil && !s.RetryAt.After(time.Now()) {
+			return []string{f.run.ID}, nil
+		}
+	}
+	return nil, nil
 }
 
 // DrainOutbox sends the pending rows in order, stopping at the first failure.
@@ -88,19 +105,24 @@ func (f *fakeRepo) CancelRun(ctx context.Context, runID string) (bool, error) {
 	return true, nil
 }
 
-func (f *fakeRepo) SetStepResult(ctx context.Context, runID, stepName, to, errMsg, dataRef string) (bool, error) {
+func (f *fakeRepo) SetStepResult(ctx context.Context, runID, stepName string, attempt int, to, errMsg, dataRef string) (bool, error) {
 	if f.resultErr != nil {
 		return false, f.resultErr
 	}
 	for i := range f.steps {
 		s := &f.steps[i]
-		if s.Name == stepName && s.Status == StepRunning {
+		if s.Name == stepName && s.Status == StepRunning && s.Attempts == attempt {
 			s.Status = to
 			if errMsg != "" {
 				s.Error = &errMsg
 			}
 			if dataRef != "" {
 				s.DataRef = &dataRef
+			}
+			s.RetryAt = nil
+			if to == StepPending {
+				wait := time.Now().Add(retryDelay)
+				s.RetryAt = &wait
 			}
 			return true, nil
 		}

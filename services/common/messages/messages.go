@@ -35,6 +35,8 @@ type JobCommand struct {
 	RunID    string `json:"run_id"`
 	StepName string `json:"step_name"`
 	Device   string `json:"device"`
+	// Attempt numbers the try at this step, from 1. JobID includes it.
+	Attempt int `json:"attempt"`
 }
 
 // JobResult is sent by a driver to the executor.
@@ -47,4 +49,7 @@ type JobResult struct {
 	Error     string `json:"error,omitempty"`
 	Retryable bool   `json:"retryable,omitempty"`
 	DataRef   string `json:"data_ref,omitempty"`
+	// Attempt is the attempt the command asked for, echoed back so the executor
+	// can ignore results from attempts that have been superseded.
+	Attempt int `json:"attempt"`
 }

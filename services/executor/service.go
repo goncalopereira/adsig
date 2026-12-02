@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -165,7 +166,28 @@ func (e *Executor) advance(ctx context.Context, runID string) error {
 	if rv.Status != RunRunning {
 		return nil
 	}
-	return e.applyDecision(ctx, runID, Decide(stepStates(rv)))
+	now := time.Now()
+	d := Decide(stepStates(withoutWaiting(rv, now)))
+	if anyWaiting(rv, now) {
+		// A step is holding for its retry: the run is not finished, even if
+		// nothing else is left to do.
+		d.RunStatus = ""
+	}
+	return e.applyDecision(ctx, runID, d)
+}
+
+// advanceDue advances every run with a retry whose wait has passed.
+func (e *Executor) advanceDue(ctx context.Context) error {
+	ids, err := e.repo.DueRetries(ctx)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := e.advance(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // applyDecision records a decision. Its commands are sent by the relay, which
@@ -202,6 +224,15 @@ func (e *Executor) dispatchPending(ctx context.Context) error {
 	})
 }
 
+// maxAttempts is how many times a step may run. A retryable failure within the
+// limit starts the next attempt; a failure at the limit fails the step.
+const maxAttempts = 3
+
+// retryDelay is how long a step waits after a retryable failure before its next
+// attempt. It matches the default hang duration, so a hung instrument can free
+// itself first.
+const retryDelay = 30 * time.Second
+
 // handleResult records one driver result on its step, then advances the run.
 // Unreadable results and unknown statuses are dropped, since redelivering them would never help.
 func (e *Executor) handleResult(ctx context.Context, data []byte) error {
@@ -217,7 +248,11 @@ func (e *Executor) handleResult(ctx context.Context, data []byte) error {
 	}
 	// A result for a step that is no longer running changes nothing, but the run
 	// still advances, so a retry after a failed dispatch can finish the work.
-	if _, err := e.repo.SetStepResult(ctx, res.RunID, res.StepName, status, res.Error, res.DataRef); err != nil {
+	to := status
+	if status == StepFailed && retryable(res) && res.Attempt < maxAttempts {
+		to = StepPending
+	}
+	if _, err := e.repo.SetStepResult(ctx, res.RunID, res.StepName, res.Attempt, to, res.Error, res.DataRef); err != nil {
 		return err
 	}
 	return e.advance(ctx, res.RunID)

@@ -138,13 +138,52 @@ func handleCommand(ctx context.Context, in Instrument, pub bus.Publisher, store 
 	return runFresh(ctx, in, pub, store, cmd)
 }
 
-// runFresh runs the job, confirms the ledger recorded the outcome Run reported,
-// stores any data, and publishes the result.
+// statusPollInterval is how often the driver checks its instrument's ledger
+// while a job runs. A hang shows only there, since Run never returns for one.
+const statusPollInterval = 250 * time.Millisecond
+
+// runFresh runs the job and reports its outcome. Run and the ledger race: Run
+// returns a completed job with its data, and reports a hang or a failure only
+// by returning. The ledger is checked on a timer, so a hang is reported when it
+// ends, even though Run never returns.
 func runFresh(ctx context.Context, in Instrument, pub bus.Publisher, store Store, cmd messages.JobCommand) error {
-	out, err := in.Run(ctx, jobOf(cmd))
-	if err != nil {
-		return err
+	runCtx, stopRun := context.WithCancel(ctx)
+	defer stopRun()
+	type ran struct {
+		out instrument.Outcome
+		err error
 	}
+	runDone := make(chan ran, 1)
+	go func() {
+		out, err := in.Run(runCtx, jobOf(cmd))
+		runDone <- ran{out, err}
+	}()
+
+	ticker := time.NewTicker(statusPollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case r := <-runDone:
+			if r.err != nil {
+				return r.err
+			}
+			return reportRan(ctx, in, pub, store, cmd, r.out)
+		case <-ticker.C:
+			exec, ok := latestExecution(in.Status(), cmd.JobID)
+			if !ok || exec.Outcome == instrument.OutcomeRunning || exec.Outcome == instrument.OutcomeCompleted {
+				continue
+			}
+			stopRun()
+			return publishOutcome(ctx, in, pub, cmd, exec, "")
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// reportRan confirms the ledger recorded the outcome Run reported, stores any
+// data, and publishes the result.
+func reportRan(ctx context.Context, in Instrument, pub bus.Publisher, store Store, cmd messages.JobCommand, out instrument.Outcome) error {
 	exec, err := ledgerEntry(in, cmd.JobID)
 	if err != nil {
 		return err
@@ -243,6 +282,7 @@ func publishOutcome(ctx context.Context, in Instrument, pub bus.Publisher, cmd m
 	case instrument.OutcomeHung:
 		res.Status = messages.StatusHung
 		res.Error = exec.Error
+		res.Retryable = in.FailuresRetryable()
 	default:
 		return fmt.Errorf("job %s: previous execution ended %s", cmd.JobID, exec.Outcome)
 	}
@@ -255,6 +295,7 @@ func baseResult(in Instrument, cmd messages.JobCommand) messages.JobResult {
 		RunID:    cmd.RunID,
 		StepName: cmd.StepName,
 		Device:   in.DeviceID(),
+		Attempt:  cmd.Attempt,
 	}
 }
 
