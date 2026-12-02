@@ -58,9 +58,13 @@ func flag(name string, def bool) bool {
 }
 
 func main() {
-	deviceID := config.Required("WORKER_ID")
-	natsURL := config.Required("NATS_URL")
-	st, err := storage.New(config.Required("S3_ENDPOINT"), config.Required("S3_BUCKET"))
+	env, err := config.Require("WORKER_ID", "NATS_URL", "S3_ENDPOINT", "S3_BUCKET")
+	if err != nil {
+		log.Fatal(err)
+	}
+	deviceID := env["WORKER_ID"]
+	natsURL := env["NATS_URL"]
+	st, err := storage.New(env["S3_ENDPOINT"], env["S3_BUCKET"])
 	if err != nil {
 		log.Fatalf("object storage: %v", err)
 	}

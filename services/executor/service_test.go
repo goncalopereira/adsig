@@ -42,7 +42,7 @@ func (f *fakeRepo) SetStepResult(ctx context.Context, runID, stepName, to, errMs
 	return false, nil
 }
 
-func (f *fakeRepo) InsertRun(ctx context.Context, runID, workflowName string, steps []StepTemplate) error {
+func (f *fakeRepo) InsertRun(ctx context.Context, runID, workflowName string, steps []stepInsert) error {
 	return errors.New("not used in this test")
 }
 

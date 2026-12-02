@@ -10,54 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/automata-tech/distributed-systems-interview/services/common/messages"
+	"github.com/automata-tech/distributed-systems-interview/services/common/mocks"
 )
-
-type fakeMsg struct {
-	jetstream.Msg
-	data  []byte
-	acked int
-}
-
-func (m *fakeMsg) Data() []byte { return m.data }
-func (m *fakeMsg) Ack() error   { m.acked++; return nil }
-
-type fakeConsumeContext struct {
-	jetstream.ConsumeContext
-}
-
-func (c *fakeConsumeContext) Stop() {}
-
-type fakeConsumer struct {
-	jetstream.Consumer
-	msgs []*fakeMsg
-}
-
-func (c *fakeConsumer) Consume(handler jetstream.MessageHandler, _ ...jetstream.PullConsumeOpt) (jetstream.ConsumeContext, error) {
-	for _, m := range c.msgs {
-		handler(m)
-	}
-	return &fakeConsumeContext{}, nil
-}
-
-type fakeJS struct {
-	jetstream.JetStream
-	streams    []jetstream.StreamConfig
-	streamErr  error
-	consStream string
-	consCfg    jetstream.ConsumerConfig
-	cons       *fakeConsumer
-}
-
-func (j *fakeJS) CreateOrUpdateStream(_ context.Context, cfg jetstream.StreamConfig) (jetstream.Stream, error) {
-	j.streams = append(j.streams, cfg)
-	return nil, j.streamErr
-}
-
-func (j *fakeJS) CreateOrUpdateConsumer(_ context.Context, stream string, cfg jetstream.ConsumerConfig) (jetstream.Consumer, error) {
-	j.consStream = stream
-	j.consCfg = cfg
-	return j.cons, nil
-}
 
 func TestEnsureStreams(t *testing.T) {
 	cases := []struct {
@@ -65,23 +19,24 @@ func TestEnsureStreams(t *testing.T) {
 		run  func(t *testing.T)
 	}{
 		{"creates command and result streams", func(t *testing.T) {
-			js := &fakeJS{}
+			js := &mocks.FakeJetStream{}
 
 			require.NoError(t, ensureStreams(context.Background(), js))
 
-			require.Len(t, js.streams, 2)
-			require.Equal(t, messages.CommandStream, js.streams[0].Name)
-			require.Equal(t, []string{messages.CommandFilter}, js.streams[0].Subjects)
-			require.Equal(t, jetstream.WorkQueuePolicy, js.streams[0].Retention)
-			require.Equal(t, messages.ResultStream, js.streams[1].Name)
-			require.Equal(t, []string{messages.ResultFilter}, js.streams[1].Subjects)
+			require.Len(t, js.Streams, 2)
+			require.Equal(t, messages.CommandStream, js.Streams[0].Name)
+			require.Equal(t, []string{messages.CommandFilter}, js.Streams[0].Subjects)
+			require.Equal(t, jetstream.WorkQueuePolicy, js.Streams[0].Retention)
+			require.Equal(t, messages.ResultStream, js.Streams[1].Name)
+			require.Equal(t, []string{messages.ResultFilter}, js.Streams[1].Subjects)
 		}},
 		{"stream failure is returned", func(t *testing.T) {
-			js := &fakeJS{streamErr: errors.New("nats down")}
+			streamErr := errors.New("nats down")
+			js := &mocks.FakeJetStream{StreamErr: streamErr}
 
 			err := ensureStreams(context.Background(), js)
 
-			require.ErrorIs(t, err, js.streamErr)
+			require.ErrorIs(t, err, streamErr)
 		}},
 	}
 
@@ -102,8 +57,8 @@ func TestSubscribeResults(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			msg := &fakeMsg{data: []byte(`{"status":"completed"}`)}
-			js := &fakeJS{cons: &fakeConsumer{msgs: []*fakeMsg{msg}}}
+			msg := &mocks.FakeMessage{Payload: []byte(`{"status":"completed"}`)}
+			js := &mocks.FakeJetStream{Cons: &mocks.FakeConsumer{Msgs: []*mocks.FakeMessage{msg}}}
 			var got []byte
 			handle := func(_ context.Context, data []byte) error {
 				got = data
@@ -114,13 +69,13 @@ func TestSubscribeResults(t *testing.T) {
 
 			require.NoError(t, err)
 			stop()
-			require.Equal(t, messages.ResultStream, js.consStream)
-			require.Equal(t, resultConsumer, js.consCfg.Durable)
-			require.Equal(t, jetstream.AckExplicitPolicy, js.consCfg.AckPolicy)
-			require.Equal(t, -1, js.consCfg.MaxDeliver)
-			require.Equal(t, 5*time.Minute, js.consCfg.AckWait)
-			require.Equal(t, msg.data, got)
-			require.Equal(t, tc.wantAcks, msg.acked)
+			require.Equal(t, messages.ResultStream, js.ConsStream)
+			require.Equal(t, resultConsumer, js.ConsCfg.Durable)
+			require.Equal(t, jetstream.AckExplicitPolicy, js.ConsCfg.AckPolicy)
+			require.Equal(t, -1, js.ConsCfg.MaxDeliver)
+			require.Equal(t, 5*time.Minute, js.ConsCfg.AckWait)
+			require.Equal(t, msg.Payload, got)
+			require.Equal(t, tc.wantAcks, msg.Acked)
 		})
 	}
 }

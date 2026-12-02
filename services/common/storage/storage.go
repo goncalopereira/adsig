@@ -62,6 +62,11 @@ func New(endpoint, bucket string) (*Storage, error) {
 // Ref is the reference for a key, in the form the API reports: s3://bucket/key.
 func (s *Storage) Ref(key string) string { return "s3://" + s.Bucket + "/" + key }
 
+// DataKey is where a job's measurement is stored. The executor and checks rely on this layout.
+func DataKey(runID, stepName, jobID string) string {
+	return fmt.Sprintf("runs/%s/steps/%s/%s", runID, stepName, jobID)
+}
+
 func (s *Storage) EnsureBucket(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()

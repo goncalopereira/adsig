@@ -37,6 +37,18 @@ type Consumer struct {
 	cons jetstream.Consumer
 }
 
+// DurableConfig is the consumer both services use: explicit acks, a 5 minute ack
+// wait, and redelivery without limit. An empty filter takes every subject in the stream.
+func DurableConfig(name, filter string) jetstream.ConsumerConfig {
+	return jetstream.ConsumerConfig{
+		Durable:       name,
+		FilterSubject: filter,
+		AckPolicy:     jetstream.AckExplicitPolicy,
+		AckWait:       5 * time.Minute,
+		MaxDeliver:    -1,
+	}
+}
+
 // NewConsumer creates or updates the durable consumer described by cfg on stream.
 func NewConsumer(ctx context.Context, js jetstream.JetStream, stream string, cfg jetstream.ConsumerConfig) (Consumer, error) {
 	cons, err := js.CreateOrUpdateConsumer(ctx, stream, cfg)

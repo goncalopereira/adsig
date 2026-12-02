@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -33,11 +32,5 @@ func connectCommands(ctx context.Context, nc *nats.Conn, device string) (consume
 }
 
 func commandConsumerConfig(device string) jetstream.ConsumerConfig {
-	return jetstream.ConsumerConfig{
-		Durable:       "driver-" + device,
-		FilterSubject: messages.CommandSubject(device),
-		AckPolicy:     jetstream.AckExplicitPolicy,
-		AckWait:       5 * time.Minute,
-		MaxDeliver:    -1,
-	}
+	return bus.DurableConfig("driver-"+device, messages.CommandSubject(device))
 }

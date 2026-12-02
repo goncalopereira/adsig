@@ -19,10 +19,14 @@ import (
 )
 
 func main() {
-	databaseURL := config.Required("DATABASE_URL")
-	natsURL := config.Required("NATS_URL")
-	s3Endpoint := config.Required("S3_ENDPOINT")
-	s3Bucket := config.Required("S3_BUCKET")
+	env, err := config.Require("DATABASE_URL", "NATS_URL", "S3_ENDPOINT", "S3_BUCKET")
+	if err != nil {
+		log.Fatal(err)
+	}
+	databaseURL := env["DATABASE_URL"]
+	natsURL := env["NATS_URL"]
+	s3Endpoint := env["S3_ENDPOINT"]
+	s3Bucket := env["S3_BUCKET"]
 	workflowsPath := os.Getenv("WORKFLOWS_FILE")
 	if workflowsPath == "" {
 		workflowsPath = "/app/config/workflows.yaml"

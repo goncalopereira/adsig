@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/automata-tech/distributed-systems-interview/services/common/messages"
+	"github.com/automata-tech/distributed-systems-interview/services/common/storage"
 	"testing"
 	"time"
 
@@ -22,7 +22,7 @@ func TestDeliveryOutcomes(t *testing.T) {
 	failed := instrument.Outcome{JobID: job.JobID, Error: "instrument error during read", Retryable: true}
 	idleCompleted := []mocks.State{mocks.StateIdle, mocks.StateCompleted}
 	busy := fmt.Errorf("%w: plate-reader-1 is busy with job-1", instrument.ErrBusy)
-	key := messages.DataKey(messages.JobCommand{JobID: job.JobID, RunID: job.RunID, StepName: job.StepName})
+	key := storage.DataKey(job.RunID, job.StepName, job.JobID)
 	stored := map[string][]byte{key: mocks.PlateData}
 	corrupt := map[string][]byte{key: []byte("corrupted")}
 

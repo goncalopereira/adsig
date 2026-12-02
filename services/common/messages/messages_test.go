@@ -7,8 +7,6 @@ import (
 )
 
 func TestMessages(t *testing.T) {
-	cmd := JobCommand{JobID: "run-1-read", RunID: "run-1", StepName: "read", Device: "plate-reader-1"}
-
 	cases := []struct {
 		name string
 		got  string
@@ -20,7 +18,6 @@ func TestMessages(t *testing.T) {
 		{"result stream", ResultStream, "LAB_RESULTS"},
 		{"command filter", CommandFilter, "lab.command.>"},
 		{"result filter", ResultFilter, "lab.result.>"},
-		{"data key", DataKey(cmd), "runs/run-1/steps/read/run-1-read"},
 	}
 
 	for _, tc := range cases {

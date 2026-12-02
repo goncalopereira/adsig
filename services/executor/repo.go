@@ -31,10 +31,18 @@ type stepRecord struct {
 	DataRef    *string
 }
 
+// stepInsert is one step of a new run, as the repo stores it.
+type stepInsert struct {
+	Name      string
+	DeviceID  string
+	DependsOn []string
+}
+
 // stepRepo is the database. It runs SQL and nothing else: the service decides
-// which status changes are allowed.
+// which status changes are allowed. The status words written in the SQL below
+// ('running', 'completed', 'failed') must match the Run* and Step* constants in models.go.
 type stepRepo interface {
-	InsertRun(ctx context.Context, runID, workflowName string, steps []StepTemplate) error
+	InsertRun(ctx context.Context, runID, workflowName string, steps []stepInsert) error
 	FindRun(ctx context.Context, runID string) (runRecord, bool, error)
 	ListSteps(ctx context.Context, runID string) ([]stepRecord, error)
 	ListRunIDs(ctx context.Context) ([]string, error)
@@ -47,7 +55,7 @@ type pgRepo struct {
 	db *sql.DB
 }
 
-func (r pgRepo) InsertRun(ctx context.Context, runID, workflowName string, steps []StepTemplate) error {
+func (r pgRepo) InsertRun(ctx context.Context, runID, workflowName string, steps []stepInsert) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin: %w", err)

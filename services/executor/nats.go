@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -43,12 +42,7 @@ func ensureStreams(ctx context.Context, js jetstream.JetStream) error {
 // subscribeResults consumes results durably. A result is acked only when handle
 // returns nil; otherwise it is redelivered.
 func subscribeResults(ctx context.Context, js jetstream.JetStream, handle func(context.Context, []byte) error) (func(), error) {
-	cons, err := bus.NewConsumer(ctx, js, messages.ResultStream, jetstream.ConsumerConfig{
-		Durable:    resultConsumer,
-		AckPolicy:  jetstream.AckExplicitPolicy,
-		AckWait:    5 * time.Minute,
-		MaxDeliver: -1,
-	})
+	cons, err := bus.NewConsumer(ctx, js, messages.ResultStream, bus.DurableConfig(resultConsumer, ""))
 	if err != nil {
 		return nil, fmt.Errorf("result consumer: %w", err)
 	}

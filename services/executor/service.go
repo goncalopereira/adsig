@@ -69,7 +69,11 @@ func (e *Executor) Close() {
 
 func (e *Executor) CreateRun(ctx context.Context, workflowName string, steps []StepTemplate) (RunView, error) {
 	runID := "run-" + randomHex(6)
-	if err := e.repo.InsertRun(ctx, runID, workflowName, steps); err != nil {
+	inserts := make([]stepInsert, len(steps))
+	for i, s := range steps {
+		inserts[i] = stepInsert{Name: s.Name, DeviceID: s.DeviceID, DependsOn: s.DependsOn}
+	}
+	if err := e.repo.InsertRun(ctx, runID, workflowName, inserts); err != nil {
 		return RunView{}, err
 	}
 	return e.GetRun(ctx, runID)

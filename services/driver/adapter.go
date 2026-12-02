@@ -157,7 +157,7 @@ func runFresh(ctx context.Context, in Instrument, pub Publisher, store Store, cm
 	}
 	var dataRef string
 	if exec.Outcome == instrument.OutcomeCompleted && len(out.Data) > 0 {
-		if dataRef, err = store.Put(ctx, messages.DataKey(cmd), out.Data); err != nil {
+		if dataRef, err = store.Put(ctx, storage.DataKey(cmd.RunID, cmd.StepName, cmd.JobID), out.Data); err != nil {
 			return err
 		}
 	}
@@ -184,7 +184,7 @@ func replay(ctx context.Context, in Instrument, pub Publisher, store Store, cmd 
 
 // recoverData finds a completed job's stored data and checks it against the ledger digest.
 func recoverData(ctx context.Context, store Store, cmd messages.JobCommand, wantSHA string) (string, error) {
-	key := messages.DataKey(cmd)
+	key := storage.DataKey(cmd.RunID, cmd.StepName, cmd.JobID)
 	ok, err := store.Exists(ctx, key)
 	if err != nil {
 		return "", err
