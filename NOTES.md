@@ -156,3 +156,39 @@ The schema is in `services/executor/graphql_schema.graphql`. It is a view of the
 
 - A structured `dataRef`. Extra fields can be added later without breaking the string the checks read.
 - Ledger details, such as execution ids and attempts. The executor does not store them, so exposing them would need a new store.
+
+### Hung steps and retries: semantics
+
+Facts from the code and the README:
+
+- A hung job never returns from `Run`. The instrument picks the fault when the job starts, sleeps for `HANG_DURATION`, and writes `hung` to its ledger. It never writes to the `done` channel, so `Run` returns only when the caller's context ends. The driver therefore learns of a hang only from `Status()`, not from `Run`.
+- On restart, the ledger survives. `loadLedger` marks any execution still recorded as `running` as `hung`, with the error "instrument restarted during the job". The in-memory busy flag resets.
+- The executor never times out a step, so a driver that dies during a hang leaves the step `running`.
+- `Outcome.Retryable` is the instrument's view: the liquid handler reports `false` because a part-dispensed plate cannot be dispensed again, and the incubator and plate reader report `true`. The executor ignores it today.
+- Replay is keyed on `JobID`. A repeated command returns the earlier outcome, so a retry under the same `JobID` would only return the old failure.
+
+Proposed answers:
+
+1. **Is a hang a failure?** Yes. The step is `failed` on `hung`, and the run fails unless the step is retryable. The record never says `completed` for a hung step.
+2. **Does the executor time out a step?** No. The instrument's own `hung` report is the only signal. A timeout would record `failed` while the device is still busy, and the record would describe the step as over before the instrument is free.
+3. **Is `JobID` scoped to an attempt?** Yes, as `runID-stepName-attempt`. Within one attempt the replay still deduplicates.
+4. **Acceptance check 5.** `acceptance.sh` counts every execution per step, so a retry would fail it. The check only runs on the happy path, where nothing fails and nothing retries, and the README says to set the fault settings to `0` before running it. This is recorded here so the note can say so.
+
+Retry limit: proposed at 3 attempts per step. A non-retryable failure never retries, whatever the limit.
+
+Decisions:
+
+1. **A hang is a failure.** Agreed. A `hung` step fails, and the run fails unless the step is retryable. The record never says `completed` for a hung step.
+2. **Recovery from a hang.** Agreed. The instrument knows about the hang itself, and writes it to its ledger. The driver polls its own instrument's `Status()` for the job until the execution is no longer `running`, then reports that outcome and acks. This covers a hang, a failure, and a restart in one mechanism, and uses only the instrument interface. The executor does not time out a step and cannot cancel the device. If the instrument never writes a terminal outcome, the step stays `running`, and the run waits. The record says so honestly. An operator action to end a stuck step is out of the README's scope and is recorded as a limit.
+3. **Job schema.** Agreed in part. `messages.JobCommand` gains an `attempt` field, since it is our type. `instrument.Job` is fixed and does not change: the attempt is carried in the `JobID`. The maximum number of attempts stays in the executor, not on the command.
+4. **Acceptance check 5.** Accepted. The check counts every attempt, so a retry would fail it. The check is for a clean run, and the README says to set the fault settings to `0` before running it.
+5. **Retry limit: 3 attempts per step.** Agreed. A non-retryable failure never retries, whatever the limit.
+
+### Retry decisions (agreed)
+
+- **Status while a retry waits:** `pending`. The status values are fixed, so there is no `retrying`. The run stays `running`.
+- **A failed attempt in the record:** `pending` between attempts. `failed` only when attempts run out or the failure is not retryable. The ledger keeps the history of each attempt.
+- **Stale results:** a result carries its attempt number. The executor ignores results from attempts that are no longer current.
+- **Redelivery:** both durable consumers use `MaxDeliver: -1`, so a command is never dropped. A driver that finds its device busy naks the command with a 10-second delay. A retry waits for the device this way.
+- **Limit of 5 minutes (recorded, not changed):** `AckWait` is 5 minutes. A hang longer than that causes JetStream to redeliver the command while the driver is still working. Each redelivery gets `ErrBusy` and is naked again, so no work is lost, but traffic increases. With the default `HANG_DURATION` of 30 seconds this does not happen.
+- **Limit: 3 attempts per step**, as a constant in the executor, since `workflows.yaml` is given.
