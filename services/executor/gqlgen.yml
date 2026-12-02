@@ -1,0 +1,17 @@
+schema:
+  - graphql_schema.graphql
+
+exec:
+  filename: graphql_generated.go
+  package: main
+
+model:
+  filename: graphql_models_gen.go
+  package: main
+
+resolver:
+  filename: graphql_resolver.go
+  package: main
+  type: Resolver
+  layout: single-file
+  resolver_template: resolver.gotpl
