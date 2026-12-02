@@ -84,3 +84,29 @@ TODO
    is, and whether you drew it on purpose.
 6. **How long you spent.**
 
+
+## GraphQL and HTTP mapping
+
+Both interfaces call the same `Executor` methods, so they return the same data and status values. Each GraphQL operation maps to one HTTP route:
+
+| GraphQL | HTTP | Calls |
+| --- | --- | --- |
+| `query runs` | `GET /runs` | `Executor.ListRuns` |
+| `query run(id)` | `GET /runs/{id}` | `Executor.GetRun` |
+| `query workflows` | `GET /workflows` | `LoadWorkflows` |
+| `query timeline(runId)` | `GET /runs/{id}/timeline` | `Executor.GetRun`, then offsets |
+| `mutation createRun(workflowName)` | `POST /runs` | `LoadWorkflows`, then `Executor.CreateRun` |
+| `mutation startRun(id)` | `POST /runs/{id}/start` | `Executor.StartRun` |
+| `mutation cancelRun(id)` | `POST /runs/{id}/cancel` | `Executor.CancelRun` |
+
+`GET /health` is not exposed through GraphQL.
+
+Where the two can drift, and how we guard it:
+
+- **Timeline offsets.** The offset logic lives in `api.go`'s `timeline` handler, which is fixed. GraphQL needs the same offsets, so they are written twice. A parity test runs the HTTP route and the GraphQL query for the same run and compares the data.
+- **Default workflow and unknown workflow.** The `createRun` handler applies both rules. GraphQL applies them too, and the parity test covers this.
+- **Errors.** HTTP returns 404 for a missing run and 400 for an unknown workflow. GraphQL returns the same conditions as errors with codes `NOT_FOUND` and `BAD_REQUEST`. The meaning matches, but the wire form differs.
+
+The rule: the executor's data and status rules live in the core. Each interface only translates. Anything duplicated gets a parity test.
+
+Mounting: `/graphql` is added in `main.go` in front of `api.Routes()`. `api.go` is not changed, since it is a fixed contract.

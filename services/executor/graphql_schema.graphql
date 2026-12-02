@@ -1,0 +1,87 @@
+# The run record, as scientists and tools read it through /graphql.
+#
+# Each type mirrors the HTTP shape it comes from: Run from RunView, Step from
+# StepView, Timeline from GET /runs/{id}/timeline. Status values are the same
+# lowercase words the HTTP API reports, so the two interfaces can be compared.
+#
+# Errors: a missing run is NOT_FOUND, an unknown workflow is BAD_REQUEST, and a
+# call before the executor has started is FAILED_PRECONDITION.
+
+scalar Time
+
+enum RunStatus {
+  pending
+  running
+  completed
+  failed
+  cancelled
+}
+
+enum StepStatus {
+  pending
+  running
+  completed
+  failed
+  cancelled
+}
+
+type Run {
+  id: ID!
+  workflowName: String!
+  status: RunStatus!
+  createdAt: Time!
+  startedAt: Time
+  finishedAt: Time
+  steps: [Step!]!
+}
+
+type Step {
+  name: String!
+  deviceId: String!
+  dependsOn: [String!]!
+  status: StepStatus!
+  startedAt: Time
+  finishedAt: Time
+  error: String
+  # Where the step's data is stored, as s3://bucket/key. Only steps that produce data have one.
+  dataRef: String
+}
+
+type Workflow {
+  name: String!
+  isDefault: Boolean!
+  steps: [String!]!
+}
+
+# When each step occupied its device, in milliseconds from the start of the run.
+type Timeline {
+  runId: ID!
+  status: RunStatus!
+  totalDurationMs: Int
+  steps: [TimelineStep!]!
+}
+
+type TimelineStep {
+  name: String!
+  deviceId: String!
+  status: StepStatus!
+  dependsOn: [String!]!
+  startOffsetMs: Int
+  endOffsetMs: Int
+  error: String
+  dataRef: String
+}
+
+type Query {
+  runs: [Run!]!
+  run(id: ID!): Run
+  workflows: [Workflow!]!
+  timeline(runId: ID!): Timeline
+}
+
+type Mutation {
+  # workflowName is optional: omitted means the default workflow.
+  createRun(workflowName: String): Run!
+  startRun(id: ID!): Run!
+  cancelRun(id: ID!): Run!
+}
