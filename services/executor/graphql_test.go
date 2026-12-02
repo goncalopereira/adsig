@@ -226,3 +226,14 @@ func TestGraphQLBrokenWorkflowsFile(t *testing.T) {
 	require.Equal(t, "INTERNAL", errCode(t, errs))
 	require.NotEmpty(t, errs[0]["message"])
 }
+
+func TestGraphQLRunUpdatedAt(t *testing.T) {
+	updated := testTime.Add(5 * time.Second)
+	repo := &graphqlRepo{&fakeRepo{run: runRow{ID: "run-1", Status: RunRunning, CreatedAt: testTime, UpdatedAt: updated}}}
+	h := newGraphQL(&Executor{repo: repo, pub: newPublisher()}, testWorkflows)
+
+	data, errs := gqlDo(t, h, `{ run(id: "run-1") { updatedAt } }`)
+
+	require.Empty(t, errs)
+	require.Equal(t, updated.Format(time.RFC3339Nano), data["run"].(map[string]any)["updatedAt"])
+}

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -59,4 +61,16 @@ func TestStepOutcome(t *testing.T) {
 			require.Equal(t, tc.want, got)
 		})
 	}
+}
+
+func TestRunViewHTTPShapeHasNoUpdatedAt(t *testing.T) {
+	rv := toRunView(runRow{ID: "run-1", Status: RunRunning, UpdatedAt: time.Now()}, nil)
+
+	b, err := json.Marshal(rv)
+	require.NoError(t, err)
+	var fields map[string]any
+	require.NoError(t, json.Unmarshal(b, &fields))
+	require.NotContains(t, fields, "UpdatedAt")
+	require.NotContains(t, fields, "updated_at")
+	require.NotContains(t, fields, "updatedAt")
 }

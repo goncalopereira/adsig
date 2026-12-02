@@ -30,6 +30,8 @@ type Run {
   workflowName: String!
   status: RunStatus!
   createdAt: Time!
+  # Moves whenever the run or any of its steps changes. Clients poll on it.
+  updatedAt: Time!
   startedAt: Time
   finishedAt: Time
   steps: [Step!]!

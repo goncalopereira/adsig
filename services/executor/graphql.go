@@ -71,6 +71,7 @@ func toRun(rv RunView) *Run {
 		WorkflowName: rv.WorkflowName,
 		Status:       RunStatus(rv.Status),
 		CreatedAt:    rv.CreatedAt,
+		UpdatedAt:    rv.UpdatedAt,
 		StartedAt:    rv.StartedAt,
 		FinishedAt:   rv.FinishedAt,
 		Steps:        []*Step{},

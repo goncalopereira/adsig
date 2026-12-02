@@ -15,7 +15,7 @@ import (
 )
 
 var (
-	runColumns  = []string{"id", "workflow_name", "status", "created_at", "started_at", "finished_at"}
+	runColumns  = []string{"id", "workflow_name", "status", "created_at", "updated_at", "started_at", "finished_at"}
 	stepColumns = []string{"name", "device_id", "depends_on", "status", "started_at", "finished_at", "error", "data_ref"}
 )
 
@@ -24,7 +24,7 @@ func expectGetRun(m sqlmock.Sqlmock, runStatus, stepStatus string) {
 	createdAt := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
 	m.ExpectQuery(`FROM runs WHERE id`).
 		WithArgs("run-1").
-		WillReturnRows(sqlmock.NewRows(runColumns).AddRow("run-1", "plate-run", runStatus, createdAt, nil, nil))
+		WillReturnRows(sqlmock.NewRows(runColumns).AddRow("run-1", "plate-run", runStatus, createdAt, createdAt, nil, nil))
 	m.ExpectQuery(`FROM steps WHERE run_id`).
 		WithArgs("run-1").
 		WillReturnRows(sqlmock.NewRows(stepColumns).AddRow("read", "plate-reader-1", "{}", stepStatus, nil, nil, nil, nil))

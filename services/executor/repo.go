@@ -17,6 +17,7 @@ type runRow struct {
 	WorkflowName string
 	Status       string
 	CreatedAt    time.Time
+	UpdatedAt    time.Time
 	StartedAt    *time.Time
 	FinishedAt   *time.Time
 }
@@ -100,8 +101,8 @@ func (r pgRepo) InsertRun(ctx context.Context, runID, workflowName string, steps
 func (r pgRepo) FindRun(ctx context.Context, runID string) (runRow, bool, error) {
 	var run runRow
 	err := r.db.QueryRowContext(ctx,
-		`SELECT id, workflow_name, status, created_at, started_at, finished_at FROM runs WHERE id = $1`,
-		runID).Scan(&run.ID, &run.WorkflowName, &run.Status, &run.CreatedAt, &run.StartedAt, &run.FinishedAt)
+		`SELECT id, workflow_name, status, created_at, updated_at, started_at, finished_at FROM runs WHERE id = $1`,
+		runID).Scan(&run.ID, &run.WorkflowName, &run.Status, &run.CreatedAt, &run.UpdatedAt, &run.StartedAt, &run.FinishedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return runRow{}, false, nil
 	}

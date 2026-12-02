@@ -143,13 +143,14 @@ The schema is in `services/executor/graphql_schema.graphql`. It is a view of the
 
 **Why mutations return the full `Run`.** A client that starts or cancels a run usually needs the new status and steps in the same response. Returning the run avoids a follow-up query, and it matches what the HTTP routes return.
 
-**Known gap: how a client follows a run.** The schema has no field that changes when a run changes, so a client that wants to follow a run must re-read it. The planned fix is a `version` field on `Run`, bumped on every status write. That needs a `db/init.sql` column and is not implemented yet. The alternative is subscriptions over WebSockets, which the README's scope does not require, so polling on `version` is the choice.
+**How a client follows a run.** `Run.updatedAt` moves whenever the run or any of its steps changes. A client polls `run(id)` and compares `updatedAt` with the last value it saw; if it is unchanged, nothing has happened. The alternative is subscriptions over WebSockets, which the README's scope does not require, so polling is the choice.
+
+`updatedAt` is kept in the database by two triggers in `db/init.sql`: one bumps the run on every run write, and one bumps the parent run on every step insert or update. Triggers cover every write path, so no query has to set it. The trade-off is that the behavior is in the schema, not in Go. The HTTP shape does not change: `RunView.UpdatedAt` is tagged `json:"-"`, and a test checks that the HTTP JSON has no `updatedAt` key.
 
 **Planned changes, not yet made:**
 
-1. Add `version` to `Run`, for polling.
-2. Paginate `runs` with `limit` and `offset`. Without it, the list is unbounded.
-3. Consider `Run.timeline` as a field, since a scientist moves from a run to its timeline. The offsets are still computed in one place.
+1. Paginate `runs` with `limit` and `offset`. Without it, the list is unbounded.
+2. Consider `Run.timeline` as a field, since a scientist moves from a run to its timeline. The offsets are still computed in one place.
 
 **Deliberately not changed:**
 

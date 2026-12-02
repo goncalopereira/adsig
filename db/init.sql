@@ -12,6 +12,7 @@ CREATE TABLE runs (
     workflow_name TEXT        NOT NULL,
     status        TEXT        NOT NULL DEFAULT 'pending',
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     started_at    TIMESTAMPTZ,
     finished_at   TIMESTAMPTZ
 );
@@ -45,3 +46,27 @@ CREATE TABLE outbox (
 );
 
 CREATE INDEX outbox_unpublished ON outbox (id) WHERE published_at IS NULL;
+
+-- updated_at moves whenever a run or any of its steps changes. The triggers
+-- cover every write path, so no query has to remember to set it.
+CREATE FUNCTION touch_run_updated_at() RETURNS trigger AS $$
+BEGIN
+    NEW.updated_at := now();
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER runs_touch_updated_at
+    BEFORE UPDATE ON runs
+    FOR EACH ROW EXECUTE FUNCTION touch_run_updated_at();
+
+CREATE FUNCTION touch_run_from_step() RETURNS trigger AS $$
+BEGIN
+    UPDATE runs SET updated_at = now() WHERE id = NEW.run_id;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER steps_touch_run
+    AFTER INSERT OR UPDATE ON steps
+    FOR EACH ROW EXECUTE FUNCTION touch_run_from_step();

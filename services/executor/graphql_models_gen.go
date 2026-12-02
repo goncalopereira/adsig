@@ -21,6 +21,7 @@ type Run struct {
 	WorkflowName string     `json:"workflowName"`
 	Status       RunStatus  `json:"status"`
 	CreatedAt    time.Time  `json:"createdAt"`
+	UpdatedAt    time.Time  `json:"updatedAt"`
 	StartedAt    *time.Time `json:"startedAt,omitempty"`
 	FinishedAt   *time.Time `json:"finishedAt,omitempty"`
 	Steps        []*Step    `json:"steps"`
