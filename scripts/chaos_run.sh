@@ -2,6 +2,7 @@
 # Runs one chaos row from the scenario matrix through scripts/chaos.sh, saves the
 # evidence into results/<row>-<timestamp>/, and gives the row a verdict.
 #
+#   ./scripts/chaos_run.sh B                         # baseline: no fault; the run must complete cleanly (verdict NOT EXERCISED)
 #   ./scripts/chaos_run.sh E1                        # kill the executor before the run starts
 #   ./scripts/chaos_run.sh E4                        # kill the executor while a step is running
 #   ./scripts/chaos_run.sh E6 [secs]                 # disconnect the executor mid-run (secs: 1-10)
@@ -85,7 +86,7 @@ window() {
 }
 
 case "$ROW" in
-  E1|E4|E6|D1|D2|S1|R) ;;
+  B|E1|E4|E6|D1|D2|S1|R) ;;
   *) echo "unknown row '$ROW'. Instrument faults (D4-D7, D9) are not in chaos.sh and are not run here." >&2; exit 2 ;;
 esac
 case "$ROW" in
@@ -323,6 +324,12 @@ EXPECT=completed
 RUN_ID=""
 
 case "$ROW" in
+  B)
+    new_run; id=$RUN_ID
+    start_run "$id"
+    say "no fault: waiting for the run to finish"
+    st=$(wait_done "$id")
+    ;;
   E1)
     EXPECT=pending
     new_run; id=$RUN_ID
