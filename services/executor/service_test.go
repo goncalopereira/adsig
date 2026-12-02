@@ -14,12 +14,34 @@ import (
 // fakeRepo keeps one run in memory. It only stores and returns rows; the
 // conditional updates mirror the SQL, which decides nothing itself.
 type fakeRepo struct {
-	run       runRow
-	steps     []stepRow
-	runErr    error // SetRunStatus fails
-	stepErr   error // SetStepStatus to running fails
-	revertErr error // SetStepStatus to pending fails
-	resultErr error // SetStepResult fails
+	run         runRow
+	steps       []stepRow
+	runErr      error // SetRunStatus fails
+	stepErr     error // SetStepStatus to running fails
+	revertErr   error // SetStepStatus to pending fails
+	resultErr   error // SetStepResult fails
+	cancelErr   error // CancelRun fails
+	cancelCalls int   // how many times CancelRun was called
+}
+
+// CancelRun mirrors the SQL: a pending or running run and its pending or running
+// steps become cancelled; a finished run is left alone.
+func (f *fakeRepo) CancelRun(ctx context.Context, runID string) (bool, error) {
+	f.cancelCalls++
+	if f.cancelErr != nil {
+		return false, f.cancelErr
+	}
+	if runID != f.run.ID || (f.run.Status != RunPending && f.run.Status != RunRunning) {
+		return false, nil
+	}
+	f.run.Status = RunCancelled
+	for i := range f.steps {
+		s := &f.steps[i]
+		if s.Status == StepPending || s.Status == StepRunning {
+			s.Status = StepCancelled
+		}
+	}
+	return true, nil
 }
 
 func (f *fakeRepo) SetStepResult(ctx context.Context, runID, stepName, to, errMsg, dataRef string) (bool, error) {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -60,4 +61,101 @@ func TestStartRunHappyPathThroughDB(t *testing.T) {
 	fixture, err := os.ReadFile("../common/testdata/command_read.json")
 	require.NoError(t, err)
 	require.JSONEq(t, string(fixture), string(pub.Published[0].Data))
+}
+
+func TestCancelRunThroughDB(t *testing.T) {
+	dbDown := errors.New("db down")
+
+	cases := []struct {
+		name      string
+		runRows   int64
+		runErr    error
+		stepErr   error
+		wantSteps bool
+		wantOK    bool
+		wantErr   error
+		wantTx    func(m sqlmock.Sqlmock)
+	}{
+		{
+			name:      "pending or running run is cancelled with its steps",
+			runRows:   1,
+			wantSteps: true,
+			wantOK:    true,
+			wantTx: func(m sqlmock.Sqlmock) {
+				m.ExpectCommit()
+			},
+		},
+		{
+			name:    "finished run changes nothing",
+			runRows: 0,
+			wantOK:  false,
+			wantTx: func(m sqlmock.Sqlmock) {
+				m.ExpectRollback()
+			},
+		},
+		{
+			name:    "run update fails",
+			runErr:  dbDown,
+			wantErr: dbDown,
+			wantTx: func(m sqlmock.Sqlmock) {
+				m.ExpectRollback()
+			},
+		},
+		{
+			name:      "step update fails, so the run stays as it was",
+			runRows:   1,
+			stepErr:   dbDown,
+			wantSteps: true,
+			wantErr:   dbDown,
+			wantTx: func(m sqlmock.Sqlmock) {
+				m.ExpectRollback()
+			},
+		},
+		{
+			name:      "commit fails, and database/sql does not roll back again",
+			runRows:   1,
+			wantSteps: true,
+			wantErr:   dbDown,
+			wantTx: func(m sqlmock.Sqlmock) {
+				m.ExpectCommit().WillReturnError(dbDown)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, dbMock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer func() { _ = db.Close() }()
+
+			dbMock.ExpectBegin()
+			runUpdate := dbMock.ExpectExec(`UPDATE runs SET status`).
+				WithArgs(RunCancelled, "run-1", RunPending, RunRunning)
+			if tc.runErr != nil {
+				runUpdate.WillReturnError(tc.runErr)
+			} else {
+				runUpdate.WillReturnResult(sqlmock.NewResult(0, tc.runRows))
+			}
+			if tc.wantSteps {
+				stepUpdate := dbMock.ExpectExec(`UPDATE steps SET status`).
+					WithArgs(StepCancelled, "run-1", StepPending, StepRunning)
+				if tc.stepErr != nil {
+					stepUpdate.WillReturnError(tc.stepErr)
+				} else {
+					stepUpdate.WillReturnResult(sqlmock.NewResult(0, 2))
+				}
+			}
+			tc.wantTx(dbMock)
+
+			ok, err := pgRepo{db: db}.CancelRun(context.Background(), "run-1")
+
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tc.wantOK, ok)
+			require.NoError(t, dbMock.ExpectationsWereMet())
+		})
+	}
 }

@@ -44,6 +44,10 @@ type stepRepo interface {
 	ListRunIDs(ctx context.Context) ([]string, error)
 	SetRunStatus(ctx context.Context, runID, from, to string) (bool, error)
 	SetStepStatus(ctx context.Context, runID, stepName, from, to string) (bool, error)
+	// CancelRun cancels a pending or running run and its pending or running steps
+	// in one transaction. It reports false, with no error, when the run is finished
+	// or does not exist.
+	CancelRun(ctx context.Context, runID string) (bool, error)
 	SetStepResult(ctx context.Context, runID, stepName, to, errMsg, dataRef string) (bool, error)
 }
 
@@ -149,6 +153,40 @@ func (r pgRepo) SetRunStatus(ctx context.Context, runID, from, to string) (bool,
 	}
 	n, err := res.RowsAffected()
 	return n == 1, err
+}
+
+// CancelRun is one transaction, so a run is never cancelled with steps still moving.
+func (r pgRepo) CancelRun(ctx context.Context, runID string) (bool, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx,
+		`UPDATE runs SET status = $1, finished_at = now()
+		   WHERE id = $2 AND status IN ($3, $4)`,
+		RunCancelled, runID, RunPending, RunRunning)
+	if err != nil {
+		return false, fmt.Errorf("cancel run %s: %w", runID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n == 0 {
+		return false, nil
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE steps SET status = $1, finished_at = now()
+		   WHERE run_id = $2 AND status IN ($3, $4)`,
+		StepCancelled, runID, StepPending, StepRunning); err != nil {
+		return false, fmt.Errorf("cancel steps of %s: %w", runID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit: %w", err)
+	}
+	return true, nil
 }
 
 // SetStepResult records a step's outcome. It only applies to a running step.

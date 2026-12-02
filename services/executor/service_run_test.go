@@ -1,0 +1,217 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
+
+	"github.com/automata-tech/distributed-systems-interview/services/common/messages"
+	commonMocks "github.com/automata-tech/distributed-systems-interview/services/common/mocks"
+)
+
+func TestStartRunOutcomes(t *testing.T) {
+	dbDown := errors.New("db down")
+	natsDown := errors.New("nats down")
+
+	read := stepRow{Name: "read", DeviceID: "plate-reader-1", DependsOn: []string{}, Status: StepPending}
+	shake := stepRow{Name: "shake", DeviceID: "liquid-handler-1", DependsOn: []string{}, Status: StepPending}
+	read2 := stepRow{Name: "read2", DeviceID: "plate-reader-1", DependsOn: []string{}, Status: StepPending}
+	after := stepRow{Name: "after", DeviceID: "incubator-1", DependsOn: []string{"read"}, Status: StepPending}
+	readRunning := stepRow{Name: "read", DeviceID: "plate-reader-1", DependsOn: []string{}, Status: StepRunning}
+
+	cases := []struct {
+		name         string
+		runID        string // default "run-1"
+		runStatus    string
+		steps        []stepRow
+		runErr       error
+		stepErr      error
+		revertErr    error
+		publishErr   error
+		wantErr      error
+		wantRun      string
+		wantSteps    map[string]string
+		wantSubjects []string
+	}{
+		{name: "run already running, ready step dispatched", runStatus: RunRunning, steps: []stepRow{read},
+			wantRun: RunRunning, wantSteps: map[string]string{"read": StepRunning},
+			wantSubjects: []string{"lab.command.plate-reader-1"}},
+		{name: "run completed, nothing dispatched", runStatus: RunCompleted, steps: []stepRow{read},
+			wantRun: RunCompleted, wantSteps: map[string]string{"read": StepPending}},
+		{name: "run not found", runID: "run-x", runStatus: RunPending, steps: []stepRow{read},
+			wantErr: ErrRunNotFound, wantRun: RunPending, wantSteps: map[string]string{"read": StepPending}},
+		{name: "one ready step", runStatus: RunPending, steps: []stepRow{read},
+			wantRun: RunRunning, wantSteps: map[string]string{"read": StepRunning},
+			wantSubjects: []string{"lab.command.plate-reader-1"}},
+		{name: "two devices start together", runStatus: RunPending, steps: []stepRow{read, shake},
+			wantRun: RunRunning, wantSteps: map[string]string{"read": StepRunning, "shake": StepRunning},
+			wantSubjects: []string{"lab.command.plate-reader-1", "lab.command.liquid-handler-1"}},
+		{name: "same device runs one at a time", runStatus: RunPending, steps: []stepRow{read, read2},
+			wantRun: RunRunning, wantSteps: map[string]string{"read": StepRunning, "read2": StepPending},
+			wantSubjects: []string{"lab.command.plate-reader-1"}},
+		{name: "dependency not complete", runStatus: RunPending, steps: []stepRow{read, after},
+			wantRun: RunRunning, wantSteps: map[string]string{"read": StepRunning, "after": StepPending},
+			wantSubjects: []string{"lab.command.plate-reader-1"}},
+		{name: "run already running, step left alone", runStatus: RunRunning, steps: []stepRow{readRunning},
+			wantRun: RunRunning, wantSteps: map[string]string{"read": StepRunning}},
+		{name: "run status update fails", runStatus: RunPending, steps: []stepRow{read},
+			runErr: dbDown, wantErr: dbDown, wantRun: RunPending, wantSteps: map[string]string{"read": StepPending}},
+		{name: "mark running fails", runStatus: RunPending, steps: []stepRow{read},
+			stepErr: dbDown, wantErr: dbDown, wantRun: RunRunning, wantSteps: map[string]string{"read": StepPending}},
+		{name: "publish fails, step reverted", runStatus: RunPending, steps: []stepRow{read},
+			publishErr: natsDown, wantErr: natsDown, wantRun: RunRunning, wantSteps: map[string]string{"read": StepPending}},
+		{name: "publish and revert fail, step stuck", runStatus: RunPending, steps: []stepRow{read},
+			publishErr: natsDown, revertErr: dbDown, wantErr: dbDown,
+			wantRun: RunRunning, wantSteps: map[string]string{"read": StepRunning}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runID := tc.runID
+			if runID == "" {
+				runID = "run-1"
+			}
+			repo := &fakeRepo{
+				run: runRow{ID: "run-1", Status: tc.runStatus}, steps: tc.steps,
+				runErr: tc.runErr, stepErr: tc.stepErr, revertErr: tc.revertErr,
+			}
+			pub := commonMocks.NewPublisher()
+			pub.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(tc.publishErr).Maybe()
+			ex := &Executor{repo: repo, pub: pub}
+
+			_, err := ex.StartRun(context.Background(), runID)
+
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tc.wantRun, repo.run.Status)
+			for _, s := range repo.steps {
+				require.Equal(t, tc.wantSteps[s.Name], s.Status, "step %s", s.Name)
+			}
+			var subjects []string
+			for _, m := range pub.Published {
+				subjects = append(subjects, m.Subject)
+			}
+			require.Equal(t, tc.wantSubjects, subjects)
+		})
+	}
+}
+
+func TestCancelRunOutcomes(t *testing.T) {
+	dbDown := errors.New("db down")
+
+	read := stepRow{Name: "read", DeviceID: "plate-reader-1", DependsOn: []string{}, Status: StepRunning}
+	shake := stepRow{Name: "shake", DeviceID: "liquid-handler-1", DependsOn: []string{}, Status: StepPending}
+	prep := stepRow{Name: "prep", DeviceID: "liquid-handler-1", DependsOn: []string{}, Status: StepCompleted}
+
+	cases := []struct {
+		name       string
+		runStatus  string
+		steps      []stepRow
+		cancelErr  error
+		wantErr    error
+		wantCalled bool
+		wantRun    string
+		wantSteps  map[string]string
+	}{
+		{name: "pending run, nothing started", runStatus: RunPending, steps: []stepRow{shake},
+			wantCalled: true, wantRun: RunCancelled, wantSteps: map[string]string{"shake": StepCancelled}},
+		{name: "running run cancels running and pending steps", runStatus: RunRunning, steps: []stepRow{read, shake},
+			wantCalled: true, wantRun: RunCancelled, wantSteps: map[string]string{"read": StepCancelled, "shake": StepCancelled}},
+		{name: "completed step is kept", runStatus: RunRunning, steps: []stepRow{prep, shake},
+			wantCalled: true, wantRun: RunCancelled, wantSteps: map[string]string{"prep": StepCompleted, "shake": StepCancelled}},
+		{name: "completed run is unchanged", runStatus: RunCompleted, steps: []stepRow{prep},
+			wantRun: RunCompleted, wantSteps: map[string]string{"prep": StepCompleted}},
+		{name: "failed run is unchanged", runStatus: RunFailed, steps: []stepRow{prep},
+			wantRun: RunFailed, wantSteps: map[string]string{"prep": StepCompleted}},
+		{name: "cancelled run is unchanged", runStatus: RunCancelled, steps: []stepRow{shake},
+			wantRun: RunCancelled, wantSteps: map[string]string{"shake": StepPending}},
+		{name: "repo error leaves run unchanged", runStatus: RunRunning, steps: []stepRow{read},
+			cancelErr: dbDown, wantErr: dbDown, wantCalled: true,
+			wantRun: RunRunning, wantSteps: map[string]string{"read": StepRunning}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &fakeRepo{
+				run:       runRow{ID: "run-1", Status: tc.runStatus},
+				steps:     tc.steps,
+				cancelErr: tc.cancelErr,
+			}
+			pub := commonMocks.NewPublisher()
+			pub.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+			ex := &Executor{repo: repo, pub: pub}
+
+			rv, err := ex.CancelRun(context.Background(), "run-1")
+
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, tc.wantRun, rv.Status)
+			}
+			require.Equal(t, tc.wantCalled, repo.cancelCalls > 0)
+			require.Equal(t, tc.wantRun, repo.run.Status)
+			for _, s := range repo.steps {
+				require.Equal(t, tc.wantSteps[s.Name], s.Status, "step %s", s.Name)
+			}
+			require.Empty(t, pub.Published, "cancel must not publish any command")
+		})
+	}
+}
+
+func TestCancelRunUnknownRun(t *testing.T) {
+	repo := &fakeRepo{run: runRow{ID: "run-1", Status: RunRunning}}
+	ex := &Executor{repo: repo, pub: commonMocks.NewPublisher()}
+
+	_, err := ex.CancelRun(context.Background(), "run-x")
+
+	require.ErrorIs(t, err, ErrRunNotFound)
+	require.Zero(t, repo.cancelCalls)
+}
+
+func TestLateResultAfterCancelChangesNothing(t *testing.T) {
+	read := stepRow{Name: "read", DeviceID: "plate-reader-1", DependsOn: []string{}, Status: StepRunning}
+	repo := &fakeRepo{run: runRow{ID: "run-1", Status: RunRunning}, steps: []stepRow{read}}
+	pub := commonMocks.NewPublisher()
+	pub.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+	ex := &Executor{repo: repo, pub: pub}
+
+	_, err := ex.CancelRun(context.Background(), "run-1")
+	require.NoError(t, err)
+
+	ref := "s3://lab-data/runs/run-1/steps/read/run-1-read"
+	data, err := json.Marshal(messages.JobResult{
+		JobID: "run-1-read", RunID: "run-1", StepName: "read", Device: "plate-reader-1",
+		Status: messages.StatusCompleted, DataRef: ref,
+	})
+	require.NoError(t, err)
+	require.NoError(t, ex.handleResult(context.Background(), data))
+
+	require.Equal(t, RunCancelled, repo.run.Status)
+	require.Equal(t, StepCancelled, repo.steps[0].Status)
+	require.Nil(t, repo.steps[0].DataRef, "a late result must not record data")
+	require.Empty(t, pub.Published)
+}
+
+func TestDispatchAfterCancelDoesNotPublish(t *testing.T) {
+	shake := stepRow{Name: "shake", DeviceID: "liquid-handler-1", DependsOn: []string{}, Status: StepPending}
+	repo := &fakeRepo{run: runRow{ID: "run-1", Status: RunPending}, steps: []stepRow{shake}}
+	pub := commonMocks.NewPublisher()
+	pub.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+	ex := &Executor{repo: repo, pub: pub}
+
+	_, err := ex.CancelRun(context.Background(), "run-1")
+	require.NoError(t, err)
+
+	require.NoError(t, ex.startStep(context.Background(), "run-1", StepState{Name: "shake", DeviceID: "liquid-handler-1"}))
+
+	require.Equal(t, StepCancelled, repo.steps[0].Status)
+	require.Empty(t, pub.Published)
+}
