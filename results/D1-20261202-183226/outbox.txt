@@ -1,0 +1,11 @@
+ id |     step_name      | attempt |    device_id     |         published_at          
+----+--------------------+---------+------------------+-------------------------------
+  1 | fill_sample_plate  |       1 | liquid-handler-1 | 2026-12-02 18:32:59.514624+00
+  2 | incubate_samples   |       1 | incubator-1      | 2026-12-02 18:33:01.533847+00
+  3 | fill_reagent_plate |       1 | liquid-handler-1 | 2026-12-02 18:33:01.533847+00
+  4 | fill_buffer_plate  |       1 | liquid-handler-1 | 2026-12-02 18:33:03.545751+00
+  5 | warm_reagent_plate |       1 | incubator-1      | 2026-12-02 18:33:09.750003+00
+  6 | combine            |       1 | liquid-handler-1 | 2026-12-02 18:33:11.756822+00
+  7 | read_plate         |       1 | plate-reader-1   | 2026-12-02 18:33:13.771792+00
+(7 rows)
+

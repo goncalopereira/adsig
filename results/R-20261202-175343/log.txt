@@ -1,0 +1,39 @@
+17:53:43 row R: starting
+17:53:43 teardown: docker compose down -v
+ Container distributed-systems-interview-liquid-handler-1-1 Stopping 
+ Container distributed-systems-interview-executor-1 Stopping 
+ Container distributed-systems-interview-incubator-1-1 Stopping 
+ Container distributed-systems-interview-plate-reader-1-1 Stopping 
+ Container distributed-systems-interview-executor-1 Stopped 
+ Container distributed-systems-interview-executor-1 Removing 
+ Container distributed-systems-interview-plate-reader-1-1 Stopped 
+ Container distributed-systems-interview-plate-reader-1-1 Removing 
+ Container distributed-systems-interview-incubator-1-1 Stopped 
+ Container distributed-systems-interview-incubator-1-1 Removing 
+ Container distributed-systems-interview-liquid-handler-1-1 Stopped 
+ Container distributed-systems-interview-liquid-handler-1-1 Removing 
+ Container distributed-systems-interview-executor-1 Removed 
+ Container distributed-systems-interview-postgres-1 Stopping 
+ Container distributed-systems-interview-plate-reader-1-1 Removed 
+ Container distributed-systems-interview-incubator-1-1 Removed 
+ Container distributed-systems-interview-liquid-handler-1-1 Removed 
+ Container distributed-systems-interview-storage-1 Stopping 
+ Container distributed-systems-interview-nats-1 Stopping 
+17:53:43 bring up: docker compose up -d --build
+17:53:43 the stack did not start
+17:53:43 row R: not run, the stack is not ready
+17:53:43 row R: starting
+17:53:43 teardown: docker compose down -v
+ Container distributed-systems-interview-storage-1 Stopping 
+ Container distributed-systems-interview-postgres-1 Stopping 
+ Container distributed-systems-interview-nats-1 Stopping 
+ Container distributed-systems-interview-nats-1 Stopped 
+ Container distributed-systems-interview-nats-1 Removing 
+ Container distributed-systems-interview-storage-1 Stopped 
+ Container distributed-systems-interview-storage-1 Removing 
+ Container distributed-systems-interview-nats-1 Removed 
+ Container distributed-systems-interview-storage-1 Removed 
+17:53:43 bring up: docker compose up -d --build
+ Image distributed-systems-interview-executor Building 
+17:53:44 the stack did not start
+17:53:44 row R: not run, the stack is not ready

@@ -1,0 +1,18 @@
+row:      S1
+run:      run-9b6d83f5b2f7
+status:   failed
+expected: completed
+verdict:  FAIL
+reasons:
+  - status is failed, expected completed
+  - not completed: read_plate
+steps:
+  fill_sample_plate  completed  attempts=1  liquid-handler-1
+  incubate_samples  completed  attempts=1  incubator-1
+  fill_reagent_plate  completed  attempts=1  liquid-handler-1
+  fill_buffer_plate  completed  attempts=1  liquid-handler-1
+  warm_reagent_plate  completed  attempts=1  incubator-1
+  combine  completed  attempts=1  liquid-handler-1
+  read_plate  failed  attempts=1  plate-reader-1
+instrument executions for this run:
+7

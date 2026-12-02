@@ -1,0 +1,13 @@
+row:      E6
+run:      run-142f34e827a9
+status:   completed
+steps:
+  fill_sample_plate  completed  liquid-handler-1
+  incubate_samples  completed  incubator-1
+  fill_reagent_plate  completed  liquid-handler-1
+  fill_buffer_plate  completed  liquid-handler-1
+  warm_reagent_plate  completed  incubator-1
+  combine  completed  liquid-handler-1
+  read_plate  completed  plate-reader-1
+instrument executions for this run:
+7

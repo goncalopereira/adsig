@@ -1,0 +1,91 @@
+{
+  "run_id": "run-36b34a2e99c5",
+  "status": "pending",
+  "steps": [
+    {
+      "data_ref": null,
+      "depends_on": [],
+      "device_id": "liquid-handler-1",
+      "end_offset_ms": null,
+      "error": null,
+      "name": "fill_sample_plate",
+      "start_offset_ms": null,
+      "status": "pending"
+    },
+    {
+      "data_ref": null,
+      "depends_on": [
+        "fill_sample_plate"
+      ],
+      "device_id": "incubator-1",
+      "end_offset_ms": null,
+      "error": null,
+      "name": "incubate_samples",
+      "start_offset_ms": null,
+      "status": "pending"
+    },
+    {
+      "data_ref": null,
+      "depends_on": [
+        "fill_sample_plate"
+      ],
+      "device_id": "liquid-handler-1",
+      "end_offset_ms": null,
+      "error": null,
+      "name": "fill_reagent_plate",
+      "start_offset_ms": null,
+      "status": "pending"
+    },
+    {
+      "data_ref": null,
+      "depends_on": [
+        "fill_sample_plate"
+      ],
+      "device_id": "liquid-handler-1",
+      "end_offset_ms": null,
+      "error": null,
+      "name": "fill_buffer_plate",
+      "start_offset_ms": null,
+      "status": "pending"
+    },
+    {
+      "data_ref": null,
+      "depends_on": [
+        "fill_reagent_plate"
+      ],
+      "device_id": "incubator-1",
+      "end_offset_ms": null,
+      "error": null,
+      "name": "warm_reagent_plate",
+      "start_offset_ms": null,
+      "status": "pending"
+    },
+    {
+      "data_ref": null,
+      "depends_on": [
+        "incubate_samples",
+        "warm_reagent_plate",
+        "fill_buffer_plate"
+      ],
+      "device_id": "liquid-handler-1",
+      "end_offset_ms": null,
+      "error": null,
+      "name": "combine",
+      "start_offset_ms": null,
+      "status": "pending"
+    },
+    {
+      "data_ref": null,
+      "depends_on": [
+        "combine"
+      ],
+      "device_id": "plate-reader-1",
+      "end_offset_ms": null,
+      "error": null,
+      "name": "read_plate",
+      "start_offset_ms": null,
+      "status": "pending"
+    }
+  ],
+  "total_duration_ms": null
+}

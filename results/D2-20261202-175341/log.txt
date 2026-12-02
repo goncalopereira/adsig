@@ -1,0 +1,25 @@
+17:53:41 row D2: starting
+17:53:41 teardown: docker compose down -v
+ Container distributed-systems-interview-liquid-handler-1-1 Stopping 
+ Container distributed-systems-interview-incubator-1-1 Stopping 
+ Container distributed-systems-interview-executor-1 Stopping 
+ Container distributed-systems-interview-plate-reader-1-1 Stopping 
+ Container distributed-systems-interview-incubator-1-1 Stopped 
+ Container distributed-systems-interview-incubator-1-1 Removing 
+ Container distributed-systems-interview-executor-1 Stopped 
+ Container distributed-systems-interview-executor-1 Removing 
+ Container distributed-systems-interview-plate-reader-1-1 Stopped 
+ Container distributed-systems-interview-plate-reader-1-1 Removing 
+ Container distributed-systems-interview-liquid-handler-1-1 Stopped 
+ Container distributed-systems-interview-liquid-handler-1-1 Removing 
+ Container distributed-systems-interview-executor-1 Removed 
+ Container distributed-systems-interview-postgres-1 Stopping 
+ Container distributed-systems-interview-plate-reader-1-1 Removed 
+ Container distributed-systems-interview-incubator-1-1 Removed 
+ Container distributed-systems-interview-liquid-handler-1-1 Removed 
+ Container distributed-systems-interview-nats-1 Stopping 
+ Container distributed-systems-interview-storage-1 Stopping 
+17:53:41 bring up: docker compose up -d --build
+ Image distributed-systems-interview-executor Building 
+17:53:41 the stack did not start
+17:53:41 row D2: not run, the stack is not ready

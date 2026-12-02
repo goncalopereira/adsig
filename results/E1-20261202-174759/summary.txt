@@ -1,0 +1,13 @@
+row:      E1
+run:      run-4888fde25a0b
+status:   pending
+steps:
+  fill_sample_plate  pending  liquid-handler-1
+  incubate_samples  pending  incubator-1
+  fill_reagent_plate  pending  liquid-handler-1
+  fill_buffer_plate  pending  liquid-handler-1
+  warm_reagent_plate  pending  incubator-1
+  combine  pending  liquid-handler-1
+  read_plate  pending  plate-reader-1
+instrument executions for this run:
+0

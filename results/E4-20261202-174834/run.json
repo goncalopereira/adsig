@@ -1,0 +1,94 @@
+{
+  "id": "run-f179bb4af536",
+  "workflow_name": "PCR Amplification",
+  "status": "completed",
+  "created_at": "2026-12-02T17:49:01.21719Z",
+  "started_at": "2026-12-02T17:49:01.231442Z",
+  "finished_at": "2026-12-02T17:49:11.511243Z",
+  "steps": [
+    {
+      "name": "fill_sample_plate",
+      "device_id": "liquid-handler-1",
+      "depends_on": [],
+      "status": "completed",
+      "started_at": "2026-12-02T17:49:01.232532Z",
+      "finished_at": "2026-12-02T17:49:03.248896Z",
+      "error": null,
+      "data_ref": null
+    },
+    {
+      "name": "incubate_samples",
+      "device_id": "incubator-1",
+      "depends_on": [
+        "fill_sample_plate"
+      ],
+      "status": "completed",
+      "started_at": "2026-12-02T17:49:03.253654Z",
+      "finished_at": "2026-12-02T17:49:05.265202Z",
+      "error": null,
+      "data_ref": null
+    },
+    {
+      "name": "fill_reagent_plate",
+      "device_id": "liquid-handler-1",
+      "depends_on": [
+        "fill_sample_plate"
+      ],
+      "status": "completed",
+      "started_at": "2026-12-02T17:49:03.253654Z",
+      "finished_at": "2026-12-02T17:49:05.263605Z",
+      "error": null,
+      "data_ref": null
+    },
+    {
+      "name": "fill_buffer_plate",
+      "device_id": "liquid-handler-1",
+      "depends_on": [
+        "fill_sample_plate"
+      ],
+      "status": "completed",
+      "started_at": "2026-12-02T17:49:05.264393Z",
+      "finished_at": "2026-12-02T17:49:07.275597Z",
+      "error": null,
+      "data_ref": null
+    },
+    {
+      "name": "warm_reagent_plate",
+      "device_id": "incubator-1",
+      "depends_on": [
+        "fill_reagent_plate"
+      ],
+      "status": "completed",
+      "started_at": "2026-12-02T17:49:05.265901Z",
+      "finished_at": "2026-12-02T17:49:07.279652Z",
+      "error": null,
+      "data_ref": null
+    },
+    {
+      "name": "combine",
+      "device_id": "liquid-handler-1",
+      "depends_on": [
+        "incubate_samples",
+        "warm_reagent_plate",
+        "fill_buffer_plate"
+      ],
+      "status": "completed",
+      "started_at": "2026-12-02T17:49:07.28128Z",
+      "finished_at": "2026-12-02T17:49:09.289997Z",
+      "error": null,
+      "data_ref": null
+    },
+    {
+      "name": "read_plate",
+      "device_id": "plate-reader-1",
+      "depends_on": [
+        "combine"
+      ],
+      "status": "completed",
+      "started_at": "2026-12-02T17:49:09.291639Z",
+      "finished_at": "2026-12-02T17:49:11.508883Z",
+      "error": null,
+      "data_ref": "s3://lab-data/runs/run-f179bb4af536/steps/read_plate/run-f179bb4af536-read_plate-1"
+    }
+  ]
+}

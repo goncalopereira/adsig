@@ -1,0 +1,11 @@
+        name        |    device_id     | status  | attempts | retry_at | error 
+--------------------+------------------+---------+----------+----------+-------
+ fill_sample_plate  | liquid-handler-1 | pending |        0 |          | 
+ incubate_samples   | incubator-1      | pending |        0 |          | 
+ fill_reagent_plate | liquid-handler-1 | pending |        0 |          | 
+ fill_buffer_plate  | liquid-handler-1 | pending |        0 |          | 
+ warm_reagent_plate | incubator-1      | pending |        0 |          | 
+ combine            | liquid-handler-1 | pending |        0 |          | 
+ read_plate         | plate-reader-1   | pending |        0 |          | 
+(7 rows)
+

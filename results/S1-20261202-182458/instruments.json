@@ -1,0 +1,109 @@
+[
+  {
+    "busy": false,
+    "current_job_id": "",
+    "device_id": "liquid-handler-1",
+    "executions": [
+      {
+        "execution_id": "f7ce884231a3c9976383332428bd893d",
+        "job_id": "run-9b6d83f5b2f7-fill_sample_plate-1",
+        "run_id": "run-9b6d83f5b2f7",
+        "step_name": "fill_sample_plate",
+        "started_at": 1796235925.2052834,
+        "outcome": "completed",
+        "finished_at": 1796235927.2115326,
+        "error": "",
+        "data_sha256": null
+      },
+      {
+        "execution_id": "178c6c837bcfc336ddbc7c84a480ffaa",
+        "job_id": "run-9b6d83f5b2f7-fill_reagent_plate-1",
+        "run_id": "run-9b6d83f5b2f7",
+        "step_name": "fill_reagent_plate",
+        "started_at": 1796235927.2250192,
+        "outcome": "completed",
+        "finished_at": 1796235929.227396,
+        "error": "",
+        "data_sha256": null
+      },
+      {
+        "execution_id": "74e1f450ae20bebfb2db32901a6fc408",
+        "job_id": "run-9b6d83f5b2f7-fill_buffer_plate-1",
+        "run_id": "run-9b6d83f5b2f7",
+        "step_name": "fill_buffer_plate",
+        "started_at": 1796235929.2324696,
+        "outcome": "completed",
+        "finished_at": 1796235931.2358975,
+        "error": "",
+        "data_sha256": null
+      },
+      {
+        "execution_id": "9372e90aa4166d9804f8bbdf9abbfe96",
+        "job_id": "run-9b6d83f5b2f7-combine-1",
+        "run_id": "run-9b6d83f5b2f7",
+        "step_name": "combine",
+        "started_at": 1796235931.2471113,
+        "outcome": "completed",
+        "finished_at": 1796235933.2522783,
+        "error": "",
+        "data_sha256": null
+      }
+    ],
+    "fail_pct": 0,
+    "failures_retryable": false,
+    "hang_pct": 0
+  },
+  {
+    "busy": false,
+    "current_job_id": "",
+    "device_id": "incubator-1",
+    "executions": [
+      {
+        "execution_id": "74d0df0b359278282a02c1aaa8b11768",
+        "job_id": "run-9b6d83f5b2f7-incubate_samples-1",
+        "run_id": "run-9b6d83f5b2f7",
+        "step_name": "incubate_samples",
+        "started_at": 1796235927.2246587,
+        "outcome": "completed",
+        "finished_at": 1796235929.2274442,
+        "error": "",
+        "data_sha256": null
+      },
+      {
+        "execution_id": "6479274765ba4dcff86a796813c01a24",
+        "job_id": "run-9b6d83f5b2f7-warm_reagent_plate-1",
+        "run_id": "run-9b6d83f5b2f7",
+        "step_name": "warm_reagent_plate",
+        "started_at": 1796235929.2331476,
+        "outcome": "completed",
+        "finished_at": 1796235931.2359273,
+        "error": "",
+        "data_sha256": null
+      }
+    ],
+    "fail_pct": 0,
+    "failures_retryable": true,
+    "hang_pct": 0
+  },
+  {
+    "busy": false,
+    "current_job_id": "",
+    "device_id": "plate-reader-1",
+    "executions": [
+      {
+        "execution_id": "fcdc9a6530c261b74e203ea7d5e463fb",
+        "job_id": "run-9b6d83f5b2f7-read_plate-1",
+        "run_id": "run-9b6d83f5b2f7",
+        "step_name": "read_plate",
+        "started_at": 1796235933.2583497,
+        "outcome": "completed",
+        "finished_at": 1796235935.2631652,
+        "error": "",
+        "data_sha256": "0972c609a63ac205405bba6e475acf71699c9e233fe03b9a9449d79d669a1817"
+      }
+    ],
+    "fail_pct": 0,
+    "failures_retryable": true,
+    "hang_pct": 0
+  }
+]

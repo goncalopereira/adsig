@@ -1,0 +1,13 @@
+services:
+  executor:
+    environment:
+      - ACK_WAIT=10s
+  liquid-handler-1:
+    environment:
+      - ACK_WAIT=10s
+  incubator-1:
+    environment:
+      - ACK_WAIT=10s
+  plate-reader-1:
+    environment:
+      - ACK_WAIT=10s

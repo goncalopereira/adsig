@@ -1,0 +1,15 @@
+row:      E1
+run:      run-b14ce980fb20
+status:   unknown
+expected: pending
+verdict:  PASS
+steps:
+  fill_sample_plate  pending  attempts=0  liquid-handler-1
+  incubate_samples  pending  attempts=0  incubator-1
+  fill_reagent_plate  pending  attempts=0  liquid-handler-1
+  fill_buffer_plate  pending  attempts=0  liquid-handler-1
+  warm_reagent_plate  pending  attempts=0  incubator-1
+  combine  pending  attempts=0  liquid-handler-1
+  read_plate  pending  attempts=0  plate-reader-1
+instrument executions for this run:
+0

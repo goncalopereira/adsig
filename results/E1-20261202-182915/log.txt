@@ -1,0 +1,246 @@
+18:29:15 ack wait for this row: 10s (override: results/E1-20261202-182915/compose.ack.yml)
+18:29:15 row E1: starting
+18:29:15 teardown: compose down -v (with the ack override)
+ Container distributed-systems-interview-incubator-1-1 Stopping 
+ Container distributed-systems-interview-liquid-handler-1-1 Stopping 
+ Container distributed-systems-interview-plate-reader-1-1 Stopping 
+ Container distributed-systems-interview-executor-1 Stopping 
+ Container distributed-systems-interview-plate-reader-1-1 Stopped 
+ Container distributed-systems-interview-plate-reader-1-1 Removing 
+ Container distributed-systems-interview-plate-reader-1-1 Removed 
+ Container distributed-systems-interview-liquid-handler-1-1 Stopped 
+ Container distributed-systems-interview-liquid-handler-1-1 Removing 
+ Container distributed-systems-interview-liquid-handler-1-1 Removed 
+ Container distributed-systems-interview-incubator-1-1 Stopped 
+ Container distributed-systems-interview-incubator-1-1 Removing 
+ Container distributed-systems-interview-incubator-1-1 Removed 
+ Container distributed-systems-interview-executor-1 Stopped 
+ Container distributed-systems-interview-executor-1 Removing 
+ Container distributed-systems-interview-executor-1 Removed 
+ Container distributed-systems-interview-postgres-1 Stopping 
+ Container distributed-systems-interview-nats-1 Stopping 
+ Container distributed-systems-interview-storage-1 Stopping 
+ Container distributed-systems-interview-postgres-1 Stopped 
+ Container distributed-systems-interview-postgres-1 Removing 
+ Container distributed-systems-interview-postgres-1 Removed 
+ Container distributed-systems-interview-nats-1 Stopped 
+ Container distributed-systems-interview-nats-1 Removing 
+ Container distributed-systems-interview-nats-1 Removed 
+ Container distributed-systems-interview-storage-1 Stopped 
+ Container distributed-systems-interview-storage-1 Removing 
+ Container distributed-systems-interview-storage-1 Removed 
+ Volume distributed-systems-interview_postgres_data Removing 
+ Volume distributed-systems-interview_nats_data Removing 
+ Volume distributed-systems-interview_ledger Removing 
+ Network distributed-systems-interview_lab-network Removing 
+ Volume distributed-systems-interview_storage_data Removing 
+ Volume distributed-systems-interview_postgres_data Removed 
+ Volume distributed-systems-interview_ledger Removed 
+ Volume distributed-systems-interview_nats_data Removed 
+ Volume distributed-systems-interview_storage_data Removed 
+ Network distributed-systems-interview_lab-network Removed 
+18:29:19 bring up: compose up -d --build (with the ack override)
+ Image distributed-systems-interview-liquid-handler-1 Building 
+ Image distributed-systems-interview-incubator-1 Building 
+ Image distributed-systems-interview-plate-reader-1 Building 
+ Image distributed-systems-interview-executor Building 
+#1 [internal] load local bake definitions
+#1 reading from stdin 2.42kB done
+#1 DONE 0.0s
+
+#2 [plate-reader-1 internal] load build definition from Dockerfile
+#2 transferring dockerfile: 399B done
+#2 DONE 0.0s
+
+#3 [executor internal] load build definition from Dockerfile
+#3 transferring dockerfile: 388B done
+#3 DONE 0.0s
+
+#4 [executor internal] load metadata for docker.io/library/golang:1.26-alpine
+#4 DONE 0.0s
+
+#5 [executor internal] load metadata for docker.io/library/alpine:3.20
+#5 DONE 3.5s
+
+#6 [incubator-1 internal] load .dockerignore
+#6 transferring context: 56B done
+#6 DONE 0.0s
+
+#7 [executor internal] load build context
+#7 transferring context: 3.61kB done
+#7 DONE 0.0s
+
+#8 [liquid-handler-1 stage-1 1/3] FROM docker.io/library/alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+#8 resolve docker.io/library/alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc 0.0s done
+#8 DONE 0.0s
+
+#9 [executor build 1/6] FROM docker.io/library/golang:1.26-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab
+#9 resolve docker.io/library/golang:1.26-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab 0.0s done
+#9 DONE 0.0s
+
+#10 [executor build 6/6] RUN go build -o /out/executor ./services/executor
+#10 CACHED
+
+#11 [executor build 4/6] RUN go mod download
+#11 CACHED
+
+#12 [executor build 3/6] COPY go.mod go.sum ./
+#12 CACHED
+
+#13 [executor stage-1 2/4] RUN adduser -D -u 10001 app
+#13 CACHED
+
+#14 [executor stage-1 3/4] COPY --from=build /out/executor /usr/local/bin/executor
+#14 CACHED
+
+#15 [executor build 5/6] COPY services ./services
+#15 CACHED
+
+#16 [executor stage-1 4/4] COPY config /app/config
+#16 CACHED
+
+#17 [incubator-1 internal] load build context
+#17 transferring context: 3.55kB done
+#17 DONE 0.0s
+
+#18 [liquid-handler-1 build 4/6] RUN go mod download
+#18 CACHED
+
+#19 [liquid-handler-1 build 5/6] COPY services ./services
+#19 CACHED
+
+#20 [liquid-handler-1 build 3/6] COPY go.mod go.sum ./
+#20 CACHED
+
+#21 [liquid-handler-1 build 2/6] WORKDIR /src
+#21 CACHED
+
+#22 [liquid-handler-1 stage-1 2/3] RUN adduser -D -u 10001 app  && mkdir /ledger && chown app:app /ledger
+#22 CACHED
+
+#23 [liquid-handler-1 build 6/6] RUN go build -o /out/driver ./services/driver
+#23 CACHED
+
+#24 [liquid-handler-1 stage-1 3/3] COPY --from=build /out/driver /usr/local/bin/driver
+#24 CACHED
+
+#25 [executor] exporting to image
+#25 exporting layers done
+#25 exporting manifest sha256:7f7f53c24cfa55fdd9bd301775f3fc864266b3972c34033a4dee499609905c1c done
+#25 exporting config sha256:90754bdc80a1498de6791a747a3e61b245306151b8b27a403dd5d24320d4599a done
+#25 exporting attestation manifest sha256:cf72ad6bffa4ce7ac986ae9719518f9b2e720b02689ac187e7bb9632f80d92fc 0.0s done
+#25 exporting manifest list sha256:07502d8dae7f8313a67eec2d605097e552a2b2b8ee6af75a4d4becdfd6a21c4f 0.0s done
+#25 naming to docker.io/library/distributed-systems-interview-executor:latest done
+#25 unpacking to docker.io/library/distributed-systems-interview-executor:latest done
+#25 DONE 0.1s
+
+#26 [liquid-handler-1] exporting to image
+#26 exporting layers done
+#26 exporting manifest sha256:2c801741f7b664de9d7dd377c04e8dbd6030c96bba4d78bafef88104560d5848 done
+#26 exporting config sha256:3c0d6dd4a38c47fa2f9bd713bff718ac0b14219f0abe194e6eddb99feb5279b0 done
+#26 exporting attestation manifest sha256:0f3bce25d0d10fd8ee5e0d5c3fe6fa24de88cbd59ee7cbfa49035339db51c876 0.0s done
+#26 exporting manifest list sha256:cd6f94b5a5ea504a542aef34481d03f12c3cf34ec174a56a598a426d6933df58 done
+#26 naming to docker.io/library/distributed-systems-interview-liquid-handler-1:latest done
+#26 unpacking to docker.io/library/distributed-systems-interview-liquid-handler-1:latest done
+#26 DONE 0.1s
+
+#27 [plate-reader-1] exporting to image
+#27 exporting layers done
+#27 exporting manifest sha256:d2baedf21ddbfca2dab1bd5042727b2016238239fdc8156dcbbd1aca6c8d6986 done
+#27 exporting config sha256:76d86342fff1d8ded3ed0ec66073904840053a6fdb95878fd30735d61e431bf8 done
+#27 exporting attestation manifest sha256:3303eb7a9d742754915556ff4260375ea1114ee5776b447b71cbab7bc38c3ec4 0.0s done
+#27 exporting manifest list sha256:a98995e61002eb1b9cf62e6e3c2b5d504f63755bff0b1de97d094d1325894af4 done
+#27 naming to docker.io/library/distributed-systems-interview-plate-reader-1:latest done
+#27 unpacking to docker.io/library/distributed-systems-interview-plate-reader-1:latest done
+#27 DONE 0.1s
+
+#28 [incubator-1] exporting to image
+#28 exporting layers done
+#28 exporting manifest sha256:40654a3ba2ef7930dc674572e721b46e947f3b9246c55e8a246882fb76c50367 done
+#28 exporting config sha256:4ae69be51b0994c02f03f30fed8ad4f501e01a45e683b4385ee3cebadf03604d done
+#28 exporting attestation manifest sha256:1ba8bffcb301909a7b5ed0b0443afbf18b0dfd0bce4a8c453d2836eb38f80056 0.0s done
+#28 exporting manifest list sha256:633ca561a96150a13757b9cff01122ac284b823a94d7d83776c45d86ee020293 0.0s done
+#28 naming to docker.io/library/distributed-systems-interview-incubator-1:latest done
+#28 unpacking to docker.io/library/distributed-systems-interview-incubator-1:latest done
+#28 DONE 0.1s
+
+#29 [executor] resolving provenance for metadata file
+#29 DONE 0.0s
+
+#30 [incubator-1] resolving provenance for metadata file
+#30 DONE 0.0s
+
+#31 [plate-reader-1] resolving provenance for metadata file
+#31 DONE 0.0s
+
+#32 [liquid-handler-1] resolving provenance for metadata file
+#32 DONE 0.0s
+ Image distributed-systems-interview-liquid-handler-1 Built 
+ Image distributed-systems-interview-plate-reader-1 Built 
+ Image distributed-systems-interview-executor Built 
+ Image distributed-systems-interview-incubator-1 Built 
+ Volume distributed-systems-interview_postgres_data Creating 
+ Volume distributed-systems-interview_storage_data Creating 
+ Volume distributed-systems-interview_nats_data Creating 
+ Volume distributed-systems-interview_ledger Creating 
+ Network distributed-systems-interview_lab-network Creating 
+ Volume distributed-systems-interview_postgres_data Created 
+ Volume distributed-systems-interview_nats_data Created 
+ Volume distributed-systems-interview_ledger Created 
+ Volume distributed-systems-interview_storage_data Created 
+ Network distributed-systems-interview_lab-network Created 
+ Container distributed-systems-interview-storage-1 Creating 
+ Container distributed-systems-interview-nats-1 Creating 
+ Container distributed-systems-interview-postgres-1 Creating 
+ Container distributed-systems-interview-nats-1 Created 
+ Container distributed-systems-interview-storage-1 Created 
+ Container distributed-systems-interview-liquid-handler-1-1 Creating 
+ Container distributed-systems-interview-incubator-1-1 Creating 
+ Container distributed-systems-interview-plate-reader-1-1 Creating 
+ Container distributed-systems-interview-postgres-1 Created 
+ Container distributed-systems-interview-executor-1 Creating 
+ Container distributed-systems-interview-plate-reader-1-1 Created 
+ Container distributed-systems-interview-liquid-handler-1-1 Created 
+ Container distributed-systems-interview-incubator-1-1 Created 
+ Container distributed-systems-interview-executor-1 Created 
+ Container distributed-systems-interview-nats-1 Starting 
+ Container distributed-systems-interview-postgres-1 Starting 
+ Container distributed-systems-interview-storage-1 Starting 
+ Container distributed-systems-interview-nats-1 Started 
+ Container distributed-systems-interview-nats-1 Waiting 
+ Container distributed-systems-interview-postgres-1 Started 
+ Container distributed-systems-interview-postgres-1 Waiting 
+ Container distributed-systems-interview-storage-1 Started 
+ Container distributed-systems-interview-storage-1 Waiting 
+ Container distributed-systems-interview-nats-1 Healthy 
+ Container distributed-systems-interview-postgres-1 Healthy 
+ Container distributed-systems-interview-storage-1 Healthy 
+ Container distributed-systems-interview-plate-reader-1-1 Starting 
+ Container distributed-systems-interview-executor-1 Starting 
+ Container distributed-systems-interview-incubator-1-1 Starting 
+ Container distributed-systems-interview-liquid-handler-1-1 Starting 
+ Container distributed-systems-interview-plate-reader-1-1 Started 
+ Container distributed-systems-interview-executor-1 Started 
+ Container distributed-systems-interview-incubator-1-1 Started 
+ Container distributed-systems-interview-liquid-handler-1-1 Started 
+18:29:44 stack ready after 1s
+18:29:44 created run-b14ce980fb20, killing the executor before the start
+18:29:44 chaos: kill executor
+18:29:44 chaos: executor started again
+row:      E1
+run:      run-b14ce980fb20
+status:   unknown
+expected: pending
+verdict:  PASS
+steps:
+  fill_sample_plate  pending  attempts=0  liquid-handler-1
+  incubate_samples  pending  attempts=0  incubator-1
+  fill_reagent_plate  pending  attempts=0  liquid-handler-1
+  fill_buffer_plate  pending  attempts=0  liquid-handler-1
+  warm_reagent_plate  pending  attempts=0  incubator-1
+  combine  pending  attempts=0  liquid-handler-1
+  read_plate  pending  attempts=0  plate-reader-1
+instrument executions for this run:
+0
+18:29:48 verdict: PASS
+18:29:48 evidence in results/E1-20261202-182915

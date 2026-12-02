@@ -1,0 +1,4 @@
+18:38:30 chaos: random faults for 10s, seed 7
+18:38:37 chaos: kill executor
+18:38:37 chaos: executor started again
+18:38:37 chaos: random faults finished
