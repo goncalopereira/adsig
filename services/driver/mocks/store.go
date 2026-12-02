@@ -2,6 +2,7 @@ package mocks
 
 import (
 	"context"
+	"fmt"
 	"sync"
 
 	"github.com/stretchr/testify/mock"
@@ -28,4 +29,25 @@ func (s *Store) Put(ctx context.Context, key string, data []byte) (string, error
 	s.Objects[key] = data
 	s.mu.Unlock()
 	return "s3://" + s.bucket + "/" + key, nil
+}
+
+func (s *Store) Get(ctx context.Context, key string) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, ok := s.Objects[key]
+	if !ok {
+		return nil, fmt.Errorf("get %s: not found", key)
+	}
+	return data, nil
+}
+
+func (s *Store) Exists(ctx context.Context, key string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.Objects[key]
+	return ok, nil
+}
+
+func (s *Store) Ref(key string) string {
+	return "s3://" + s.bucket + "/" + key
 }

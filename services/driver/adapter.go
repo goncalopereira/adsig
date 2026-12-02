@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,7 +16,7 @@ import (
 	"github.com/automata-tech/distributed-systems-interview/services/driver/instrument"
 )
 
-var errDataNotRecoverable = errors.New("job already completed with data, bytes not recoverable")
+var errDataLost = errors.New("completed job's data is missing or does not match the ledger")
 
 // Serve is the driver side of the work. This file is yours.
 //
@@ -52,6 +54,9 @@ type Publisher interface {
 // Store keeps measurement data and returns its ref.
 type Store interface {
 	Put(ctx context.Context, key string, data []byte) (string, error)
+	Get(ctx context.Context, key string) ([]byte, error)
+	Exists(ctx context.Context, key string) (bool, error)
+	Ref(key string) string
 }
 
 var (
@@ -122,21 +127,51 @@ func handleCommand(ctx context.Context, in Instrument, pub Publisher, store Stor
 		return fmt.Errorf("%w: %s is busy with %s", instrument.ErrBusy, in.DeviceID(), st.CurrentJobID)
 	}
 	if prior, ok := latestExecution(st, cmd.JobID); ok {
-		return replay(ctx, in, pub, cmd, prior)
+		return replay(ctx, in, pub, store, cmd, prior)
 	}
 	return runFresh(ctx, in, pub, store, cmd)
 }
 
 // replay publishes the outcome the ledger already holds, without running the job again.
-func replay(ctx context.Context, in Instrument, pub Publisher, cmd JobCommand, prior instrument.Execution) error {
-	if prior.Outcome == instrument.OutcomeCompleted && prior.DataSHA256 != nil {
-		return errDataNotRecoverable
-	}
+func replay(ctx context.Context, in Instrument, pub Publisher, store Store, cmd JobCommand, prior instrument.Execution) error {
 	res, err := resultFor(in, cmd, prior.Outcome, prior.Error)
 	if err != nil {
 		return err
 	}
+	if prior.Outcome == instrument.OutcomeCompleted && prior.DataSHA256 != nil {
+		ref, err := recoverData(ctx, store, cmd, *prior.DataSHA256)
+		switch {
+		case errors.Is(err, errDataLost):
+			res.Status = "data_lost"
+			res.Error = err.Error()
+		case err != nil:
+			return err
+		default:
+			res.DataRef = ref
+		}
+	}
 	return publishResult(ctx, pub, res)
+}
+
+// recoverData finds a completed job's stored data and checks it against the ledger digest.
+func recoverData(ctx context.Context, store Store, cmd JobCommand, wantSHA string) (string, error) {
+	key := dataKey(cmd)
+	ok, err := store.Exists(ctx, key)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", errDataLost
+	}
+	data, err := store.Get(ctx, key)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	if hex.EncodeToString(sum[:]) != wantSHA {
+		return "", errDataLost
+	}
+	return store.Ref(key), nil
 }
 
 // runFresh runs the job, checks the ledger agrees with what Run reported, stores
@@ -209,6 +244,9 @@ func resultFor(in Instrument, cmd JobCommand, outcome, errMsg string) (JobResult
 		res.Status = "failed"
 		res.Error = errMsg
 		res.Retryable = in.FailuresRetryable()
+	case instrument.OutcomeHung:
+		res.Status = "hung"
+		res.Error = errMsg
 	default:
 		return JobResult{}, fmt.Errorf("job %s: previous execution ended %s", cmd.JobID, outcome)
 	}

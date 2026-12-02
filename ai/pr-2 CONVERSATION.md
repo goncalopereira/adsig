@@ -22,3 +22,4 @@ write happy path test to driver/instrument
 >show remaining tests proposal
 >code smell handlecommand length and abstraction
 >adapter boundaries review
+>untested/unseen instrument scenarios

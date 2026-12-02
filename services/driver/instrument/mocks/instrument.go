@@ -14,6 +14,9 @@ import (
 // State is one instrument state as seen through Status().
 type State string
 
+// PlateData is the measurement the plate reader mock returns for a completed job.
+var PlateData = []byte("well,absorbance\n")
+
 const (
 	StateIdle      State = "idle"
 	StateRunning   State = "running"
@@ -116,7 +119,7 @@ func (m *Instrument) execution(job instrument.Job, outcome string) instrument.Ex
 	switch outcome {
 	case instrument.OutcomeCompleted:
 		if m.producesData {
-			sum := sha256.Sum256([]byte(job.JobID))
+			sum := sha256.Sum256(PlateData)
 			h := hex.EncodeToString(sum[:])
 			e.DataSHA256 = &h
 		}
