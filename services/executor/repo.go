@@ -47,8 +47,10 @@ type stepRepo interface {
 	// step is still pending becomes running and gets an outbox row, and the run's
 	// status is set if the decision ends it. It returns the outbox rows it wrote.
 	ApplyDecision(ctx context.Context, runID string, d Decision) ([]outboxRow, error)
-	// MarkPublished records that an outbox row's command was sent.
-	MarkPublished(ctx context.Context, id int64) error
+	// DrainOutbox hands up to limit unpublished rows to send, oldest first, and
+	// marks each published once send succeeds. It stops at the first failure, so
+	// commands go out in order.
+	DrainOutbox(ctx context.Context, limit int, send func(outboxRow) error) error
 	// CancelRun cancels a pending or running run and its pending or running steps
 	// in one transaction. It reports false, with no error, when the run is finished
 	// or does not exist.
@@ -264,12 +266,50 @@ func (r pgRepo) ApplyDecision(ctx context.Context, runID string, d Decision) ([]
 	return rows, nil
 }
 
-// MarkPublished sets published_at once. A row that is already published is left alone.
-func (r pgRepo) MarkPublished(ctx context.Context, id int64) error {
-	_, err := r.db.ExecContext(ctx,
-		`UPDATE outbox SET published_at = now() WHERE id = $1 AND published_at IS NULL`, id)
+// DrainOutbox locks the batch for the length of the transaction, so two relays
+// never send the same row at once (SKIP LOCKED lets the other one take the rest).
+// If a mark fails, the batch rolls back and its rows are sent again: allowed,
+// since a driver replays a command it has already run.
+func (r pgRepo) DrainOutbox(ctx context.Context, limit int, send func(outboxRow) error) error {
+	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("mark outbox %d published: %w", id, err)
+		return fmt.Errorf("begin: %w", err)
 	}
-	return nil
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id, run_id, step_name, device_id FROM outbox
+		   WHERE published_at IS NULL ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED`, limit)
+	if err != nil {
+		return fmt.Errorf("read outbox: %w", err)
+	}
+	var batch []outboxRow
+	for rows.Next() {
+		var row outboxRow
+		if err := rows.Scan(&row.ID, &row.RunID, &row.StepName, &row.DeviceID); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan outbox: %w", err)
+		}
+		batch = append(batch, row)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("read outbox: %w", err)
+	}
+	_ = rows.Close()
+
+	var sendErr error
+	for _, row := range batch {
+		if sendErr = send(row); sendErr != nil {
+			break
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE outbox SET published_at = now() WHERE id = $1`, row.ID); err != nil {
+			return fmt.Errorf("mark outbox %d published: %w", row.ID, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit: %w", err)
+	}
+	return sendErr
 }

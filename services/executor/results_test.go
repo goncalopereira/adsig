@@ -119,6 +119,9 @@ func TestResultOutcomes(t *testing.T) {
 				require.NoError(t, err)
 			}
 			err := ex.handleResult(context.Background(), data)
+			if err == nil {
+				err = ex.dispatchPending(context.Background())
+			}
 
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)

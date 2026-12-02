@@ -30,7 +30,6 @@ func TestStartRunOutcomes(t *testing.T) {
 		steps        []stepRow
 		runErr       error
 		applyErr     error
-		markErr      error
 		publishErr   error
 		wantErr      error
 		wantRun      string
@@ -64,9 +63,6 @@ func TestStartRunOutcomes(t *testing.T) {
 			applyErr: dbDown, wantErr: dbDown, wantRun: RunRunning, wantSteps: map[string]string{"read": StepPending}},
 		{name: "publish fails, step stays running for the relay", runStatus: RunPending, steps: []stepRow{read},
 			publishErr: natsDown, wantErr: natsDown, wantRun: RunRunning, wantSteps: map[string]string{"read": StepRunning}},
-		{name: "mark published fails after publish", runStatus: RunPending, steps: []stepRow{read},
-			markErr: dbDown, wantErr: dbDown, wantRun: RunRunning, wantSteps: map[string]string{"read": StepRunning},
-			wantSubjects: []string{"lab.command.plate-reader-1"}},
 	}
 
 	for _, tc := range cases {
@@ -77,13 +73,16 @@ func TestStartRunOutcomes(t *testing.T) {
 			}
 			repo := &fakeRepo{
 				run: runRow{ID: "run-1", Status: tc.runStatus}, steps: tc.steps,
-				runErr: tc.runErr, applyErr: tc.applyErr, markErr: tc.markErr,
+				runErr: tc.runErr, applyErr: tc.applyErr,
 			}
 			pub := commonMocks.NewPublisher()
 			pub.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(tc.publishErr).Maybe()
 			ex := &Executor{repo: repo, pub: pub}
 
 			_, err := ex.StartRun(context.Background(), runID)
+			if err == nil {
+				err = ex.dispatchPending(context.Background())
+			}
 
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)

@@ -18,12 +18,11 @@ type fakeRepo struct {
 	steps       []stepRow
 	runErr      error // SetRunStatus fails
 	applyErr    error // ApplyDecision fails
-	markErr     error // MarkPublished fails
 	resultErr   error // SetStepResult fails
 	cancelErr   error // CancelRun fails
 	cancelCalls int   // how many times CancelRun was called
 	nextID      int64
-	published   []int64 // outbox ids marked published
+	pending     []outboxRow // rows written by ApplyDecision, not yet sent
 }
 
 // ApplyDecision mirrors the SQL: each start whose step is pending becomes running
@@ -44,17 +43,21 @@ func (f *fakeRepo) ApplyDecision(ctx context.Context, runID string, d Decision) 
 			}
 		}
 	}
+	f.pending = append(f.pending, rows...)
 	if d.RunStatus != "" && f.run.Status == RunRunning {
 		f.run.Status = d.RunStatus
 	}
 	return rows, nil
 }
 
-func (f *fakeRepo) MarkPublished(ctx context.Context, id int64) error {
-	if f.markErr != nil {
-		return f.markErr
+// DrainOutbox sends the pending rows in order, stopping at the first failure.
+func (f *fakeRepo) DrainOutbox(ctx context.Context, limit int, send func(outboxRow) error) error {
+	for len(f.pending) > 0 {
+		if err := send(f.pending[0]); err != nil {
+			return err
+		}
+		f.pending = f.pending[1:]
 	}
-	f.published = append(f.published, id)
 	return nil
 }
 
@@ -140,8 +143,9 @@ func TestStartRunDispatchesSingleCommand(t *testing.T) {
 	ex := &Executor{repo: repo, pub: pub}
 
 	rv, err := ex.StartRun(context.Background(), "run-1")
-
 	require.NoError(t, err)
+	require.NoError(t, ex.dispatchPending(context.Background()))
+
 	require.Equal(t, RunRunning, rv.Status)
 	require.Equal(t, StepRunning, rv.Steps[0].Status)
 	require.Len(t, pub.Published, 1)

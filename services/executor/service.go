@@ -39,10 +39,14 @@ type Executor struct {
 	repo        stepRepo
 	pub         bus.Publisher
 	stopResults func()
+	// wake tells the relay that new outbox rows exist. It holds at most one signal.
+	wake      chan struct{}
+	stopRelay func()
+	relayDone chan struct{}
 }
 
 func NewExecutor(db *sql.DB, nc *nats.Conn, st *storage.Storage) *Executor {
-	return &Executor{nc: nc, storage: st, repo: pgRepo{db: db}}
+	return &Executor{nc: nc, storage: st, repo: pgRepo{db: db}, wake: make(chan struct{}, 1)}
 }
 
 // Start is called once, when the executor process starts. It creates the
@@ -58,6 +62,10 @@ func (e *Executor) Start(ctx context.Context) error {
 		return err
 	}
 	e.stopResults = stop
+	relayCtx, cancel := context.WithCancel(context.Background())
+	e.stopRelay = cancel
+	e.relayDone = make(chan struct{})
+	go e.runRelay(relayCtx)
 	log.Printf("executor: started, consuming results")
 	return nil
 }
@@ -66,6 +74,10 @@ func (e *Executor) Start(ctx context.Context) error {
 func (e *Executor) Close() {
 	if e.stopResults != nil {
 		e.stopResults()
+	}
+	if e.stopRelay != nil {
+		e.stopRelay()
+		<-e.relayDone
 	}
 }
 
@@ -156,16 +168,29 @@ func (e *Executor) advance(ctx context.Context, runID string) error {
 	return e.applyDecision(ctx, runID, Decide(stepStates(rv)))
 }
 
-// applyDecision records a decision, then sends its commands. The starts are
-// committed with their outbox rows before anything is published, so a command
-// is never lost. A row whose publish fails stays unpublished, and nothing is
-// reverted: the step is already running, and its command is still owed.
+// applyDecision records a decision. Its commands are sent by the relay, which
+// is woken once the rows are committed.
 func (e *Executor) applyDecision(ctx context.Context, runID string, d Decision) error {
 	rows, err := e.repo.ApplyDecision(ctx, runID, d)
 	if err != nil {
 		return fmt.Errorf("apply decision for %s: %w", runID, err)
 	}
-	for _, row := range rows {
+	if len(rows) > 0 {
+		select {
+		case e.wake <- struct{}{}:
+		default:
+		}
+	}
+	return nil
+}
+
+// dispatchPending sends the outbox rows that are waiting, in order. The relay
+// calls it; a failure leaves the rows for the next pass.
+func (e *Executor) dispatchPending(ctx context.Context) error {
+	if e.pub == nil {
+		return errNotStarted
+	}
+	return e.repo.DrainOutbox(ctx, outboxBatch, func(row outboxRow) error {
 		payload, err := json.Marshal(toJobCommand(row))
 		if err != nil {
 			return fmt.Errorf("encode %s: %w", row.StepName, err)
@@ -173,11 +198,8 @@ func (e *Executor) applyDecision(ctx context.Context, runID string, d Decision) 
 		if err := e.pub.Publish(ctx, messages.CommandSubject(row.DeviceID), payload); err != nil {
 			return fmt.Errorf("publish %s: %w", row.StepName, err)
 		}
-		if err := e.repo.MarkPublished(ctx, row.ID); err != nil {
-			return err
-		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // handleResult records one driver result on its step, then advances the run.
