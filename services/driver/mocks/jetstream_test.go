@@ -9,13 +9,10 @@ import (
 )
 
 func TestJetStreamHappyPath(t *testing.T) {
-	js := NewJetStream("LAB_RESULTS")
+	js := NewJetStream()
 	js.On("Publish", mock.Anything, "lab.result.plate-reader-1", mock.Anything).Return(nil).Once()
 
-	ack, err := js.Publish(context.Background(), "lab.result.plate-reader-1", []byte(`{"status":"completed"}`))
-	require.NoError(t, err)
-	require.Equal(t, "LAB_RESULTS", ack.Stream)
-	require.Equal(t, uint64(1), ack.Sequence)
+	require.NoError(t, js.Publish(context.Background(), "lab.result.plate-reader-1", []byte(`{"status":"completed"}`)))
 	require.Len(t, js.Published, 1)
 	js.AssertExpectations(t)
 

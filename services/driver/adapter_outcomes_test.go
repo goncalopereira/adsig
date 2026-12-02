@@ -40,6 +40,11 @@ func TestDeliveryOutcomes(t *testing.T) {
 		{name: "11 redelivery, completed, no data", data: valid, noData: true, states: []mocks.State{mocks.StateCompleted}, disposition: "acked", published: 1},
 		{name: "12 redelivery, still running", data: valid, states: []mocks.State{mocks.StateRunning}, disposition: "naked"},
 		{name: "13 redelivery, completed with data", data: valid, states: []mocks.State{mocks.StateCompleted}, disposition: ""},
+		{name: "14 missing job_id", data: []byte(`{"run_id":"run-1","step_name":"read","device":"plate-reader-1"}`), disposition: "termed"},
+		{name: "15 missing device", data: []byte(`{"job_id":"job-1","run_id":"run-1","step_name":"read"}`), disposition: "termed"},
+		{name: "16 redelivery, previously hung", data: valid, states: []mocks.State{mocks.StateHung}, disposition: ""},
+		{name: "17 redelivery, previously failed", data: valid, states: []mocks.State{mocks.StateFailed}, disposition: "acked", published: 1},
+		{name: "18 command for another device", data: []byte(`{"job_id":"job-1","run_id":"run-1","step_name":"read","device":"plate-reader-2"}`), disposition: "acked"},
 	}
 
 	for _, tc := range cases {
@@ -51,7 +56,7 @@ func TestDeliveryOutcomes(t *testing.T) {
 			if tc.run != nil {
 				in.ExpectRun(job, *tc.run, tc.runErr)
 			}
-			pub := driverMocks.NewJetStream("LAB_RESULTS")
+			pub := driverMocks.NewJetStream()
 			pub.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(tc.publishErr).Maybe()
 			store := driverMocks.NewStore("lab-data")
 			store.On("Put", mock.Anything, mock.Anything, mock.Anything).Return("", tc.putErr).Maybe()

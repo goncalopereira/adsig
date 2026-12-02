@@ -6,7 +6,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/mock"
 )
 
@@ -15,29 +14,26 @@ type Message struct {
 	Data    []byte
 }
 
-// JetStream records publishes in memory and returns a PubAck for each one.
+// JetStream records publishes in memory.
 type JetStream struct {
 	mock.Mock
 	mu        sync.Mutex
-	stream    string
-	seq       uint64
 	Published []Message
 }
 
-func NewJetStream(stream string) *JetStream {
-	return &JetStream{stream: stream}
+func NewJetStream() *JetStream {
+	return &JetStream{}
 }
 
-func (j *JetStream) Publish(ctx context.Context, subject string, data []byte) (*jetstream.PubAck, error) {
+func (j *JetStream) Publish(ctx context.Context, subject string, data []byte) error {
 	args := j.Called(ctx, subject, data)
 	if err := args.Error(0); err != nil {
-		return nil, err
+		return err
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	j.seq++
 	j.Published = append(j.Published, Message{Subject: subject, Data: data})
-	return &jetstream.PubAck{Stream: j.stream, Sequence: j.seq}, nil
+	return nil
 }
 
 // Delivery is one message handed to a consumer, with the ack decision recorded.

@@ -7,6 +7,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
+const busyRetryDelay = 10 * time.Second
+
 type Delivery interface {
 	Data() []byte
 	Ack() error
@@ -16,6 +18,16 @@ type Delivery interface {
 
 type consumer interface {
 	Consume(handler func(Delivery)) (func(), error)
+}
+
+func commandConsumerConfig(device string) jetstream.ConsumerConfig {
+	return jetstream.ConsumerConfig{
+		Durable:       "driver-" + device,
+		FilterSubject: commandSubject(device),
+		AckPolicy:     jetstream.AckExplicitPolicy,
+		AckWait:       5 * time.Minute,
+		MaxDeliver:    -1,
+	}
 }
 
 type jsConsumer struct {
@@ -45,6 +57,7 @@ type jsPublisher struct {
 	js jetstream.JetStream
 }
 
-func (p jsPublisher) Publish(ctx context.Context, subject string, data []byte) (*jetstream.PubAck, error) {
-	return p.js.Publish(ctx, subject, data)
+func (p jsPublisher) Publish(ctx context.Context, subject string, data []byte) error {
+	_, err := p.js.Publish(ctx, subject, data)
+	return err
 }

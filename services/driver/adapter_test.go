@@ -39,7 +39,7 @@ func newPlateReader(t *testing.T, job instrument.Job) *mocks.Instrument {
 
 // newResults expects one result published and one object stored.
 func newResults(t *testing.T) (*driverMocks.JetStream, *driverMocks.Store) {
-	pub := driverMocks.NewJetStream("LAB_RESULTS")
+	pub := driverMocks.NewJetStream()
 	pub.On("Publish", mock.Anything, "lab.result.plate-reader-1", mock.Anything).Return(nil).Once()
 	store := driverMocks.NewStore("lab-data")
 	store.On("Put", mock.Anything, mock.Anything, mock.Anything).Return("", nil).Once()
@@ -149,7 +149,7 @@ func TestServeBusyOnEveryDelivery(t *testing.T) {
 	in := mocks.New(t, mocks.Options{DeviceID: "plate-reader-1", ProducesData: true}).
 		ExpectStates(job, mocks.StateRunning).
 		ExpectStates(job, mocks.StateRunning)
-	pub := driverMocks.NewJetStream("LAB_RESULTS")
+	pub := driverMocks.NewJetStream()
 	store := driverMocks.NewStore("lab-data")
 	first := driverMocks.NewDelivery("lab.command.plate-reader-1", commandData(t, job))
 	second := first.Redeliver()
