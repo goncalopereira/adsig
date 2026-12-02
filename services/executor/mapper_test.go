@@ -74,3 +74,24 @@ func TestRunViewHTTPShapeHasNoUpdatedAt(t *testing.T) {
 	require.NotContains(t, fields, "updated_at")
 	require.NotContains(t, fields, "updatedAt")
 }
+
+func TestRetryable(t *testing.T) {
+	cases := []struct {
+		name   string
+		status string
+		flag   bool
+		want   bool
+	}{
+		{"failed and retryable", messages.StatusFailed, true, true},
+		{"failed and not retryable", messages.StatusFailed, false, false},
+		{"hung and retryable", messages.StatusHung, true, true},
+		{"hung and not retryable", messages.StatusHung, false, false},
+		{"data lost is never retried", messages.StatusDataLost, true, false},
+		{"completed is never retried", messages.StatusCompleted, true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, retryable(messages.JobResult{Status: tc.status, Retryable: tc.flag}))
+		})
+	}
+}

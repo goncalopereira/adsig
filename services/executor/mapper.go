@@ -64,3 +64,11 @@ func stepOutcome(driverStatus string) (status string, ok bool) {
 	}
 	return "", false
 }
+
+// retryable reports whether a failed attempt may run again. The instrument
+// decides: its flag on the result is the only input. Data lost is never retried,
+// since the data it would produce is already gone.
+func retryable(res messages.JobResult) bool {
+	failed := res.Status == messages.StatusFailed || res.Status == messages.StatusHung
+	return failed && res.Retryable
+}
