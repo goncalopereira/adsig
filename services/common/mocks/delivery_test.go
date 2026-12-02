@@ -4,50 +4,50 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/suite"
+	"github.com/stretchr/testify/require"
 )
 
-type DeliverySuite struct {
-	suite.Suite
-}
+func TestDelivery(t *testing.T) {
+	cases := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"ack settles once", func(t *testing.T) {
+			d := NewDelivery("lab.command.plate-reader-1", []byte("cmd"))
 
-func TestDeliverySuite(t *testing.T) {
-	suite.Run(t, new(DeliverySuite))
-}
+			require.Equal(t, []byte("cmd"), d.Data())
+			require.NoError(t, d.Ack())
+			require.Equal(t, "acked", d.Disposition())
+			require.Error(t, d.Nak(time.Second), "a second settle must fail")
+			require.Equal(t, "acked", d.Disposition())
+		}},
+		{"nak records delay", func(t *testing.T) {
+			d := NewDelivery("lab.command.plate-reader-1", nil)
 
-func (s *DeliverySuite) TestAckSettlesOnce() {
-	d := NewDelivery("lab.command.plate-reader-1", []byte("cmd"))
+			require.NoError(t, d.Nak(10*time.Second))
 
-	s.Require().Equal([]byte("cmd"), d.Data())
-	s.Require().NoError(d.Ack())
-	s.Require().Equal("acked", d.Disposition())
-	s.Require().Error(d.Nak(time.Second), "a second settle must fail")
-	s.Require().Equal("acked", d.Disposition())
-}
+			require.Equal(t, "naked", d.Disposition())
+			require.Equal(t, 10*time.Second, d.NakDelay())
+		}},
+		{"term records disposition", func(t *testing.T) {
+			d := NewDelivery("lab.command.plate-reader-1", nil)
 
-func (s *DeliverySuite) TestNakRecordsDelay() {
-	d := NewDelivery("lab.command.plate-reader-1", nil)
+			require.NoError(t, d.Term())
 
-	s.Require().NoError(d.Nak(10 * time.Second))
+			require.Equal(t, "termed", d.Disposition())
+		}},
+		{"redeliver counts deliveries", func(t *testing.T) {
+			first := NewDelivery("lab.command.plate-reader-1", []byte("cmd"))
+			second := first.Redeliver()
 
-	s.Require().Equal("naked", d.Disposition())
-	s.Require().Equal(10*time.Second, d.NakDelay())
-}
+			require.Equal(t, uint64(1), first.NumDelivered)
+			require.Equal(t, uint64(2), second.NumDelivered)
+			require.Equal(t, []byte("cmd"), second.Data())
+			require.Empty(t, second.Disposition())
+		}},
+	}
 
-func (s *DeliverySuite) TestTermRecordsDisposition() {
-	d := NewDelivery("lab.command.plate-reader-1", nil)
-
-	s.Require().NoError(d.Term())
-
-	s.Require().Equal("termed", d.Disposition())
-}
-
-func (s *DeliverySuite) TestRedeliverCountsDeliveries() {
-	first := NewDelivery("lab.command.plate-reader-1", []byte("cmd"))
-	second := first.Redeliver()
-
-	s.Require().Equal(uint64(1), first.NumDelivered)
-	s.Require().Equal(uint64(2), second.NumDelivered)
-	s.Require().Equal([]byte("cmd"), second.Data())
-	s.Require().Empty(second.Disposition())
+	for _, tc := range cases {
+		t.Run(tc.name, tc.run)
+	}
 }

@@ -5,47 +5,56 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/mock"
-	"github.com/stretchr/testify/suite"
+	"github.com/stretchr/testify/require"
 )
 
-type StoreSuite struct {
-	suite.Suite
-	ctx   context.Context
-	store *Store
+func TestStore(t *testing.T) {
+	const key = "runs/run-1/steps/read/job"
+	data := []byte("data")
+
+	cases := []struct {
+		name       string
+		objects    map[string][]byte
+		key        string
+		wantExists bool
+		wantData   []byte
+		wantErr    bool
+	}{
+		{name: "stored object", objects: map[string][]byte{key: data}, key: key, wantExists: true, wantData: data},
+		{name: "missing object", key: "missing", wantExists: false, wantErr: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			s := NewStore("lab-data")
+			for k, v := range tc.objects {
+				s.Objects[k] = v
+			}
+
+			require.Equal(t, "s3://lab-data/"+tc.key, s.Ref(tc.key))
+
+			ok, err := s.Exists(ctx, tc.key)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantExists, ok)
+
+			got, err := s.Get(ctx, tc.key)
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.wantData, got)
+		})
+	}
 }
 
-func TestStoreSuite(t *testing.T) {
-	suite.Run(t, new(StoreSuite))
-}
+func TestStorePutThenRead(t *testing.T) {
+	ctx := context.Background()
+	s := NewStore("lab-data")
+	s.On("Put", mock.Anything, "runs/run-1/steps/read/job", mock.Anything).Return("", nil).Once()
 
-func (s *StoreSuite) SetupTest() {
-	s.ctx = context.Background()
-	s.store = NewStore("lab-data")
-}
-
-func (s *StoreSuite) TestPutGetExistsRef() {
-	s.store.On("Put", mock.Anything, "runs/run-1/steps/read/job", mock.Anything).Return("", nil).Once()
-
-	ref, err := s.store.Put(s.ctx, "runs/run-1/steps/read/job", []byte("data"))
-	s.Require().NoError(err)
-	s.Require().Equal("s3://lab-data/runs/run-1/steps/read/job", ref)
-
-	ok, err := s.store.Exists(s.ctx, "runs/run-1/steps/read/job")
-	s.Require().NoError(err)
-	s.Require().True(ok)
-
-	data, err := s.store.Get(s.ctx, "runs/run-1/steps/read/job")
-	s.Require().NoError(err)
-	s.Require().Equal([]byte("data"), data)
-
-	s.Require().Equal("s3://lab-data/runs/run-1/steps/read/job", s.store.Ref("runs/run-1/steps/read/job"))
-}
-
-func (s *StoreSuite) TestMissingObject() {
-	ok, err := s.store.Exists(s.ctx, "missing")
-	s.Require().NoError(err)
-	s.Require().False(ok)
-
-	_, err = s.store.Get(s.ctx, "missing")
-	s.Require().Error(err)
+	ref, err := s.Put(ctx, "runs/run-1/steps/read/job", []byte("data"))
+	require.NoError(t, err)
+	require.Equal(t, "s3://lab-data/runs/run-1/steps/read/job", ref)
 }

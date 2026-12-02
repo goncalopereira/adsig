@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/stretchr/testify/suite"
+	"github.com/stretchr/testify/require"
 )
 
 type fakeMsg struct {
@@ -71,66 +71,67 @@ func (j *fakeJS) Publish(_ context.Context, subject string, _ []byte, _ ...jetst
 	return &jetstream.PubAck{}, nil
 }
 
-type BusSuite struct {
-	suite.Suite
-}
+func TestBus(t *testing.T) {
+	natsDown := errors.New("nats down")
 
-func TestBusSuite(t *testing.T) {
-	suite.Run(t, new(BusSuite))
-}
+	cases := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"publisher sends to subject", func(t *testing.T) {
+			js := &fakeJS{}
+			p := JetStreamPublisher{JS: js}
 
-func (s *BusSuite) TestPublisherSendsToSubject() {
-	js := &fakeJS{}
-	p := JetStreamPublisher{JS: js}
+			require.NoError(t, p.Publish(context.Background(), "lab.command.plate-reader-1", []byte("{}")))
 
-	s.Require().NoError(p.Publish(context.Background(), "lab.command.plate-reader-1", []byte("{}")))
+			require.Equal(t, []string{"lab.command.plate-reader-1"}, js.published)
+		}},
+		{"publisher returns error", func(t *testing.T) {
+			p := JetStreamPublisher{JS: &fakeJS{pubErr: natsDown}}
 
-	s.Require().Equal([]string{"lab.command.plate-reader-1"}, js.published)
-}
+			err := p.Publish(context.Background(), "lab.result.plate-reader-1", []byte("{}"))
 
-func (s *BusSuite) TestPublisherReturnsError() {
-	down := errors.New("nats down")
-	p := JetStreamPublisher{JS: &fakeJS{pubErr: down}}
+			require.ErrorIs(t, err, natsDown)
+		}},
+		{"new consumer uses stream and config", func(t *testing.T) {
+			js := &fakeJS{cons: &fakeConsumer{cc: &fakeConsumeContext{}}}
+			cfg := jetstream.ConsumerConfig{Durable: "executor-results"}
 
-	err := p.Publish(context.Background(), "lab.result.plate-reader-1", []byte("{}"))
+			_, err := NewConsumer(context.Background(), js, "LAB_RESULTS", cfg)
 
-	s.Require().ErrorIs(err, down)
-}
+			require.NoError(t, err)
+			require.Equal(t, "LAB_RESULTS", js.gotStream)
+			require.Equal(t, "executor-results", js.gotCfg.Durable)
+		}},
+		{"consume settles each message", func(t *testing.T) {
+			acked := &fakeMsg{data: []byte("ack")}
+			naked := &fakeMsg{data: []byte("nak")}
+			termed := &fakeMsg{data: []byte("term")}
+			cc := &fakeConsumeContext{}
+			cons := Consumer{cons: &fakeConsumer{cc: cc, msgs: []*fakeMsg{acked, naked, termed}}}
 
-func (s *BusSuite) TestNewConsumerUsesStreamAndConfig() {
-	js := &fakeJS{cons: &fakeConsumer{cc: &fakeConsumeContext{}}}
-	cfg := jetstream.ConsumerConfig{Durable: "executor-results"}
+			stop, err := cons.Consume(func(m Message) {
+				switch string(m.Data()) {
+				case "ack":
+					require.NoError(t, m.Ack())
+				case "nak":
+					require.NoError(t, m.Nak(time.Second))
+				case "term":
+					require.NoError(t, m.Term())
+				}
+			})
+			require.NoError(t, err)
+			stop()
 
-	_, err := NewConsumer(context.Background(), js, "LAB_RESULTS", cfg)
+			require.Equal(t, 1, acked.acked)
+			require.True(t, naked.naked)
+			require.Equal(t, time.Second, naked.nakDelay)
+			require.Equal(t, 1, termed.termed)
+			require.True(t, cc.stopped)
+		}},
+	}
 
-	s.Require().NoError(err)
-	s.Require().Equal("LAB_RESULTS", js.gotStream)
-	s.Require().Equal("executor-results", js.gotCfg.Durable)
-}
-
-func (s *BusSuite) TestConsumeSettlesEachMessage() {
-	acked := &fakeMsg{data: []byte("ack")}
-	naked := &fakeMsg{data: []byte("nak")}
-	termed := &fakeMsg{data: []byte("term")}
-	cc := &fakeConsumeContext{}
-	cons := Consumer{cons: &fakeConsumer{cc: cc, msgs: []*fakeMsg{acked, naked, termed}}}
-
-	stop, err := cons.Consume(func(m Message) {
-		switch string(m.Data()) {
-		case "ack":
-			s.Require().NoError(m.Ack())
-		case "nak":
-			s.Require().NoError(m.Nak(time.Second))
-		case "term":
-			s.Require().NoError(m.Term())
-		}
-	})
-	s.Require().NoError(err)
-	stop()
-
-	s.Require().Equal(1, acked.acked)
-	s.Require().True(naked.naked)
-	s.Require().Equal(time.Second, naked.nakDelay)
-	s.Require().Equal(1, termed.termed)
-	s.Require().True(cc.stopped)
+	for _, tc := range cases {
+		t.Run(tc.name, tc.run)
+	}
 }

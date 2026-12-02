@@ -3,28 +3,29 @@ package messages
 import (
 	"testing"
 
-	"github.com/stretchr/testify/suite"
+	"github.com/stretchr/testify/require"
 )
 
-type MessagesSuite struct {
-	suite.Suite
-}
-
-func TestMessagesSuite(t *testing.T) {
-	suite.Run(t, new(MessagesSuite))
-}
-
-func (s *MessagesSuite) TestSubjectsAndStreams() {
-	s.Require().Equal("lab.command.plate-reader-1", CommandSubject("plate-reader-1"))
-	s.Require().Equal("lab.result.plate-reader-1", ResultSubject("plate-reader-1"))
-	s.Require().Equal("LAB_COMMANDS", CommandStream)
-	s.Require().Equal("LAB_RESULTS", ResultStream)
-	s.Require().Equal("lab.command.>", CommandFilter)
-	s.Require().Equal("lab.result.>", ResultFilter)
-}
-
-func (s *MessagesSuite) TestDataKey() {
+func TestMessages(t *testing.T) {
 	cmd := JobCommand{JobID: "run-1-read", RunID: "run-1", StepName: "read", Device: "plate-reader-1"}
 
-	s.Require().Equal("runs/run-1/steps/read/run-1-read", DataKey(cmd))
+	cases := []struct {
+		name string
+		got  string
+		want string
+	}{
+		{"command subject", CommandSubject("plate-reader-1"), "lab.command.plate-reader-1"},
+		{"result subject", ResultSubject("plate-reader-1"), "lab.result.plate-reader-1"},
+		{"command stream", CommandStream, "LAB_COMMANDS"},
+		{"result stream", ResultStream, "LAB_RESULTS"},
+		{"command filter", CommandFilter, "lab.command.>"},
+		{"result filter", ResultFilter, "lab.result.>"},
+		{"data key", DataKey(cmd), "runs/run-1/steps/read/run-1-read"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, tc.got)
+		})
+	}
 }

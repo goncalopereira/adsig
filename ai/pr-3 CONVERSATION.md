@@ -9,3 +9,5 @@ run: run-1613edfbf86b
 >Move the driver mocks the executor uses into a shared test package. This is the one real boundary breach.
 Move the driver's JetStream setup from adapter.go to nats.go.
 Move required to common, and dataKey to messages.
+>move multiple tests to suite shape
+>use list of tests like in outcomes files for ease of use
