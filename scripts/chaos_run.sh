@@ -39,14 +39,16 @@ if [ "$ROW" = "all" ]; then
     echo "| row | status | evidence |"
     echo "| --- | --- | --- |"
   } > "$ALL/index.md"
-  while read -r spec; do
+  # The matrix is read from fd 3, and each row gets stdin from /dev/null: a child
+  # that reads stdin would otherwise consume the rows that follow it.
+  while read -r spec <&3; do
     [ -n "$spec" ] || continue
     first=${spec%% *}
-    "$HERE/chaos_run.sh" $spec 2>&1 | tee -a "$ALL/run.log"
+    "$HERE/chaos_run.sh" $spec </dev/null 2>&1 | tee -a "$ALL/run.log"
     dir=$(ls -td "results/$first-"* 2>/dev/null | head -1)
     st=$(sed -n 's/^status: *//p' "$dir/summary.txt" 2>/dev/null)
     echo "| $spec | ${st:-no summary} | $dir |" >> "$ALL/index.md"
-  done <<'MATRIX'
+  done 3<<'MATRIX'
 E1
 E4
 E6
