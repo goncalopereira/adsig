@@ -388,3 +388,29 @@ Not implemented. Recorded so the fix can be picked up later. Evidence: S1 and D2
 `data_lost` is ours. It is not in the first commit (`15d7049`): not in the README, not in the given code, and not in `messages.go`, which we added. The given `adapter.go` was a skeleton with `Serve` only, so the replay path and its `data_lost` branch are our design.
 
 The README asks that the record be true and that `data_ref` point to the stored data. It does not define a `data_lost` status or say what should happen when stored data is missing. That leaves the fix to our design. The S1 and D2 failures come from this design choice, not from a behaviour the exercise requires.
+
+### Chaos matrix results (`chaos_run.sh all`)
+
+Index: `results/ALL-20261202-182833/index.md`. The `ACK_WAIT` used for this run is not recorded, so treat the results as the default unless confirmed otherwise.
+
+| Row | Verdict | Status | Evidence |
+| --- | --- | --- | --- |
+| B (baseline, no fault) | NOT EXERCISED (expected) | completed | `results/B-20261202-182833` |
+| E1 (kill executor before start) | PASS | pending | `results/E1-20261202-182915` |
+| E4 (kill executor during a step) | PASS | completed | `results/E4-20261202-182948` |
+| E6 (disconnect executor, 10 s) | PASS | completed | `results/E6-20261202-183030` |
+| D1 liquid-handler-1 (before start) | PASS | completed | `results/D1-20261202-183125` |
+| D1 incubator-1 (before start) | PASS | completed | `results/D1-20261202-183226` |
+| D1 plate-reader-1 (before start) | PASS | completed | `results/D1-20261202-183316` |
+| D2 liquid-handler-1 (during step) | PASS | completed | `results/D2-20261202-183401` |
+| D2 incubator-1 (during step) | PASS | completed | `results/D2-20261202-183458` |
+| D2 plate-reader-1 (during read) | FAIL | failed (`data_lost`) | `results/D2-20261202-183549` |
+| S1 (storage down, 10 s, during read) | FAIL | failed (`data_lost`) | `results/S1-20261202-183636` |
+| R seed 7 (random, 10 s) | PASS | completed | `results/R-20261202-183758` |
+| R seed 11 (random, 10 s) | FAIL | failed (`data_lost`) | `results/R-20261202-183841` |
+
+**Reading the results.** The ten passing rows held under every fault they applied. The three failures share one cause: a read that succeeded on the instrument was lost because its data could not be stored. In D2 on the plate reader the disconnect also cut off storage. In R seed 11 the random schedule applied a 2-second storage outage during the read. In every failing row the other steps completed, with one execution and one attempt each.
+
+**What this shows.** The failures are in the data path for the plate reader, not in the messaging, retry, or recovery paths the other rows test. The rows that exercise the retry path were not run (instrument faults are not in `chaos.sh`), so retry is still verified only by unit and sqlmock tests.
+
+**Open.** The fix options are in "Possible implementation: keeping plate reader data" above. Re-running D2 on the plate reader, S1, and R seed 11 after the fix is the test for it.
