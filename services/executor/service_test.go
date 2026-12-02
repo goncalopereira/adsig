@@ -17,11 +17,45 @@ type fakeRepo struct {
 	run         runRow
 	steps       []stepRow
 	runErr      error // SetRunStatus fails
-	stepErr     error // SetStepStatus to running fails
-	revertErr   error // SetStepStatus to pending fails
+	applyErr    error // ApplyDecision fails
+	markErr     error // MarkPublished fails
 	resultErr   error // SetStepResult fails
 	cancelErr   error // CancelRun fails
 	cancelCalls int   // how many times CancelRun was called
+	nextID      int64
+	published   []int64 // outbox ids marked published
+}
+
+// ApplyDecision mirrors the SQL: each start whose step is pending becomes running
+// and gets an outbox row; the run status is set if the decision ends it.
+func (f *fakeRepo) ApplyDecision(ctx context.Context, runID string, d Decision) ([]outboxRow, error) {
+	if f.applyErr != nil {
+		return nil, f.applyErr
+	}
+	var rows []outboxRow
+	for _, st := range d.Starts {
+		for i := range f.steps {
+			s := &f.steps[i]
+			if s.Name == st.Name && s.Status == StepPending {
+				s.Status = StepRunning
+				f.nextID++
+				rows = append(rows, outboxRow{ID: f.nextID, RunID: runID, StepName: s.Name, DeviceID: s.DeviceID})
+				break
+			}
+		}
+	}
+	if d.RunStatus != "" && f.run.Status == RunRunning {
+		f.run.Status = d.RunStatus
+	}
+	return rows, nil
+}
+
+func (f *fakeRepo) MarkPublished(ctx context.Context, id int64) error {
+	if f.markErr != nil {
+		return f.markErr
+	}
+	f.published = append(f.published, id)
+	return nil
 }
 
 // CancelRun mirrors the SQL: a pending or running run and its pending or running
@@ -92,23 +126,6 @@ func (f *fakeRepo) SetRunStatus(ctx context.Context, runID, from, to string) (bo
 	}
 	f.run.Status = to
 	return true, nil
-}
-
-func (f *fakeRepo) SetStepStatus(ctx context.Context, runID, stepName, from, to string) (bool, error) {
-	if to == StepRunning && f.stepErr != nil {
-		return false, f.stepErr
-	}
-	if to == StepPending && f.revertErr != nil {
-		return false, f.revertErr
-	}
-	for i := range f.steps {
-		s := &f.steps[i]
-		if s.Name == stepName && s.Status == from {
-			s.Status = to
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 func TestStartRunDispatchesSingleCommand(t *testing.T) {

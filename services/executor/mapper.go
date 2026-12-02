@@ -41,14 +41,14 @@ func stepStates(rv RunView) []StepState {
 	return states
 }
 
-// toJobCommand maps a start decision to the command the driver receives.
+// toJobCommand maps an outbox row to the command the driver receives.
 // JobID is stable, so a redispatch is the same job.
-func toJobCommand(runID string, s StepState) messages.JobCommand {
+func toJobCommand(row outboxRow) messages.JobCommand {
 	return messages.JobCommand{
-		JobID:    runID + "-" + s.Name,
-		RunID:    runID,
-		StepName: s.Name,
-		Device:   s.DeviceID,
+		JobID:    row.RunID + "-" + row.StepName,
+		RunID:    row.RunID,
+		StepName: row.StepName,
+		Device:   row.DeviceID,
 	}
 }
 

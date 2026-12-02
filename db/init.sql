@@ -39,7 +39,6 @@ CREATE TABLE outbox (
     run_id       TEXT        NOT NULL,
     step_name    TEXT        NOT NULL,
     device_id    TEXT        NOT NULL,
-    job_id       TEXT        NOT NULL,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
     published_at TIMESTAMPTZ,
     FOREIGN KEY (run_id, step_name) REFERENCES steps(run_id, name)

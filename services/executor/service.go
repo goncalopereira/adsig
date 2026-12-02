@@ -156,41 +156,26 @@ func (e *Executor) advance(ctx context.Context, runID string) error {
 	return e.applyDecision(ctx, runID, Decide(stepStates(rv)))
 }
 
-// applyDecision carries out a decision: each start is marked running and its
-// command published, then the run's status is set.
+// applyDecision records a decision, then sends its commands. The starts are
+// committed with their outbox rows before anything is published, so a command
+// is never lost. A row whose publish fails stays unpublished, and nothing is
+// reverted: the step is already running, and its command is still owed.
 func (e *Executor) applyDecision(ctx context.Context, runID string, d Decision) error {
-	for _, s := range d.Starts {
-		if err := e.startStep(ctx, runID, s); err != nil {
+	rows, err := e.repo.ApplyDecision(ctx, runID, d)
+	if err != nil {
+		return fmt.Errorf("apply decision for %s: %w", runID, err)
+	}
+	for _, row := range rows {
+		payload, err := json.Marshal(toJobCommand(row))
+		if err != nil {
+			return fmt.Errorf("encode %s: %w", row.StepName, err)
+		}
+		if err := e.pub.Publish(ctx, messages.CommandSubject(row.DeviceID), payload); err != nil {
+			return fmt.Errorf("publish %s: %w", row.StepName, err)
+		}
+		if err := e.repo.MarkPublished(ctx, row.ID); err != nil {
 			return err
 		}
-	}
-	if d.RunStatus == "" {
-		return nil
-	}
-	_, err := e.repo.SetRunStatus(ctx, runID, RunRunning, d.RunStatus)
-	return err
-}
-
-// startStep marks one step running, then publishes its command. The conditional
-// update means a step is started at most once.
-func (e *Executor) startStep(ctx context.Context, runID string, s StepState) error {
-	marked, err := e.repo.SetStepStatus(ctx, runID, s.Name, StepPending, StepRunning)
-	if err != nil {
-		return fmt.Errorf("mark %s running: %w", s.Name, err)
-	}
-	if !marked {
-		return nil
-	}
-	payload, err := json.Marshal(toJobCommand(runID, s))
-	if err != nil {
-		return fmt.Errorf("encode %s: %w", s.Name, err)
-	}
-	if err := e.pub.Publish(ctx, messages.CommandSubject(s.DeviceID), payload); err != nil {
-		// Put the step back so the next advance can try again.
-		if _, revertErr := e.repo.SetStepStatus(ctx, runID, s.Name, StepRunning, StepPending); revertErr != nil {
-			return fmt.Errorf("publish %s: %v; revert: %w", s.Name, err, revertErr)
-		}
-		return fmt.Errorf("publish %s: %w", s.Name, err)
 	}
 	return nil
 }

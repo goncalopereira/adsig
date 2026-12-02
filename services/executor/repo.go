@@ -43,12 +43,26 @@ type stepRepo interface {
 	ListSteps(ctx context.Context, runID string) ([]stepRow, error)
 	ListRunIDs(ctx context.Context) ([]string, error)
 	SetRunStatus(ctx context.Context, runID, from, to string) (bool, error)
-	SetStepStatus(ctx context.Context, runID, stepName, from, to string) (bool, error)
+	// ApplyDecision writes one decision in a single transaction: each start whose
+	// step is still pending becomes running and gets an outbox row, and the run's
+	// status is set if the decision ends it. It returns the outbox rows it wrote.
+	ApplyDecision(ctx context.Context, runID string, d Decision) ([]outboxRow, error)
+	// MarkPublished records that an outbox row's command was sent.
+	MarkPublished(ctx context.Context, id int64) error
 	// CancelRun cancels a pending or running run and its pending or running steps
 	// in one transaction. It reports false, with no error, when the run is finished
 	// or does not exist.
 	CancelRun(ctx context.Context, runID string) (bool, error)
 	SetStepResult(ctx context.Context, runID, stepName, to, errMsg, dataRef string) (bool, error)
+}
+
+// outboxRow is one command waiting to be published. The command itself is built
+// from it by the service, so the repo does not know the wire format.
+type outboxRow struct {
+	ID       int64
+	RunID    string
+	StepName string
+	DeviceID string
 }
 
 type pgRepo struct {
@@ -203,15 +217,59 @@ func (r pgRepo) SetStepResult(ctx context.Context, runID, stepName, to, errMsg, 
 	return n == 1, err
 }
 
-// SetStepStatus moves a step from one status to another. It reports false if the step was not in `from`.
-func (r pgRepo) SetStepStatus(ctx context.Context, runID, stepName, from, to string) (bool, error) {
-	res, err := r.db.ExecContext(ctx,
-		`UPDATE steps SET status = $1, started_at = CASE WHEN $1 = 'running' THEN now() ELSE NULL END
-		   WHERE run_id = $2 AND name = $3 AND status = $4`,
-		to, runID, stepName, from)
+// ApplyDecision is one transaction, so a step is never marked running without
+// its command being recorded in the outbox.
+func (r pgRepo) ApplyDecision(ctx context.Context, runID string, d Decision) ([]outboxRow, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return false, err
+		return nil, fmt.Errorf("begin: %w", err)
 	}
-	n, err := res.RowsAffected()
-	return n == 1, err
+	defer func() { _ = tx.Rollback() }()
+
+	var rows []outboxRow
+	for _, s := range d.Starts {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE steps SET status = $1, started_at = now()
+			   WHERE run_id = $2 AND name = $3 AND status = $4`,
+			StepRunning, runID, s.Name, StepPending)
+		if err != nil {
+			return nil, fmt.Errorf("start %s: %w", s.Name, err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		if n == 0 {
+			continue
+		}
+		row := outboxRow{RunID: runID, StepName: s.Name, DeviceID: s.DeviceID}
+		if err := tx.QueryRowContext(ctx,
+			`INSERT INTO outbox (run_id, step_name, device_id) VALUES ($1, $2, $3) RETURNING id`,
+			runID, s.Name, s.DeviceID).Scan(&row.ID); err != nil {
+			return nil, fmt.Errorf("outbox %s: %w", s.Name, err)
+		}
+		rows = append(rows, row)
+	}
+	if d.RunStatus != "" {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE runs SET status = $1, finished_at = now()
+			   WHERE id = $2 AND status = $3`,
+			d.RunStatus, runID, RunRunning); err != nil {
+			return nil, fmt.Errorf("finish run %s: %w", runID, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit: %w", err)
+	}
+	return rows, nil
+}
+
+// MarkPublished sets published_at once. A row that is already published is left alone.
+func (r pgRepo) MarkPublished(ctx context.Context, id int64) error {
+	_, err := r.db.ExecContext(ctx,
+		`UPDATE outbox SET published_at = now() WHERE id = $1 AND published_at IS NULL`, id)
+	if err != nil {
+		return fmt.Errorf("mark outbox %d published: %w", id, err)
+	}
+	return nil
 }

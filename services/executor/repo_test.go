@@ -40,9 +40,19 @@ func TestStartRunHappyPathThroughDB(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	// dispatchReady: read the run as it is now.
 	expectGetRun(dbMock, RunRunning, StepPending)
-	// dispatch: the step goes pending -> running before its command is sent.
+	// dispatch: the step goes pending -> running and its command is recorded in
+	// the outbox, in one transaction, before anything is published.
+	dbMock.ExpectBegin()
 	dbMock.ExpectExec(`UPDATE steps SET status`).
 		WithArgs(StepRunning, "run-1", "read", StepPending).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	dbMock.ExpectQuery(`INSERT INTO outbox`).
+		WithArgs("run-1", "read", "plate-reader-1").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
+	dbMock.ExpectCommit()
+	// The command is sent, then the outbox row is marked published.
+	dbMock.ExpectExec(`UPDATE outbox SET published_at`).
+		WithArgs(int64(1)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	// The response: read the run again.
 	expectGetRun(dbMock, RunRunning, StepRunning)
@@ -158,4 +168,112 @@ func TestCancelRunThroughDB(t *testing.T) {
 			require.NoError(t, dbMock.ExpectationsWereMet())
 		})
 	}
+}
+
+func TestApplyDecisionThroughDB(t *testing.T) {
+	dbDown := errors.New("db down")
+	read := Decision{Starts: []StepState{{Name: "read", DeviceID: "plate-reader-1"}}}
+
+	cases := []struct {
+		name     string
+		decision Decision
+		wantRows []outboxRow
+		wantErr  error
+		setup    func(m sqlmock.Sqlmock)
+	}{
+		{
+			name:     "pending start gets an outbox row",
+			decision: read,
+			wantRows: []outboxRow{{ID: 5, RunID: "run-1", StepName: "read", DeviceID: "plate-reader-1"}},
+			setup: func(m sqlmock.Sqlmock) {
+				m.ExpectExec(`UPDATE steps SET status`).
+					WithArgs(StepRunning, "run-1", "read", StepPending).
+					WillReturnResult(sqlmock.NewResult(0, 1))
+				m.ExpectQuery(`INSERT INTO outbox`).
+					WithArgs("run-1", "read", "plate-reader-1").
+					WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(5))
+				m.ExpectCommit()
+			},
+		},
+		{
+			name:     "step not pending writes no outbox row",
+			decision: read,
+			setup: func(m sqlmock.Sqlmock) {
+				m.ExpectExec(`UPDATE steps SET status`).
+					WithArgs(StepRunning, "run-1", "read", StepPending).
+					WillReturnResult(sqlmock.NewResult(0, 0))
+				m.ExpectCommit()
+			},
+		},
+		{
+			name:     "run finished in the same transaction",
+			decision: Decision{RunStatus: RunCompleted},
+			setup: func(m sqlmock.Sqlmock) {
+				m.ExpectExec(`UPDATE runs SET status`).
+					WithArgs(RunCompleted, "run-1", RunRunning).
+					WillReturnResult(sqlmock.NewResult(0, 1))
+				m.ExpectCommit()
+			},
+		},
+		{
+			name:     "step update fails, nothing is recorded",
+			decision: read,
+			wantErr:  dbDown,
+			setup: func(m sqlmock.Sqlmock) {
+				m.ExpectExec(`UPDATE steps SET status`).
+					WithArgs(StepRunning, "run-1", "read", StepPending).
+					WillReturnError(dbDown)
+			},
+		},
+		{
+			name:     "outbox insert fails, the step stays pending",
+			decision: read,
+			wantErr:  dbDown,
+			setup: func(m sqlmock.Sqlmock) {
+				m.ExpectExec(`UPDATE steps SET status`).
+					WithArgs(StepRunning, "run-1", "read", StepPending).
+					WillReturnResult(sqlmock.NewResult(0, 1))
+				m.ExpectQuery(`INSERT INTO outbox`).
+					WithArgs("run-1", "read", "plate-reader-1").
+					WillReturnError(dbDown)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, dbMock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer func() { _ = db.Close() }()
+
+			dbMock.ExpectBegin()
+			tc.setup(dbMock)
+			if tc.wantErr != nil {
+				dbMock.ExpectRollback()
+			}
+
+			rows, err := pgRepo{db: db}.ApplyDecision(context.Background(), "run-1", tc.decision)
+
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tc.wantRows, rows)
+			require.NoError(t, dbMock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestMarkPublishedThroughDB(t *testing.T) {
+	db, dbMock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	dbMock.ExpectExec(`UPDATE outbox SET published_at`).
+		WithArgs(int64(9)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	require.NoError(t, pgRepo{db: db}.MarkPublished(context.Background(), 9))
+	require.NoError(t, dbMock.ExpectationsWereMet())
 }
