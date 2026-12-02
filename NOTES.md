@@ -206,3 +206,17 @@ While a step is waiting:
 When `retry_at` passes, the relay advances the run, which starts the next attempt under a new job ID. A cancelled run cancels the waiting step and never sends it.
 
 The wait is a fixed constant in the executor, not in `workflows.yaml`, which is given.
+
+### Hung steps and retries: status
+
+Implemented, with the commit that added each part:
+
+- **Driver:** a hung or failed job is reported from the instrument's ledger, through a status poll every 250 ms (`1c5f63c`). A hung result carries the instrument's `Retryable` flag (`e079c14`). A restart reports a job that was running as hung, from the ledger.
+- **Messages:** `JobCommand` and `JobResult` carry an `attempt`. The job ID is `runID-stepName-attempt`, so a retry is a new job. Results from superseded attempts are ignored (`1c4cda3`).
+- **Executor:** attempts are counted in the start statement (`4fc0135`). A retryable failure or hang within the limit of 3 waits 30 seconds, visibly `pending`, with the run `running`, and then starts the next attempt (`7164050`). A failure at the limit, or one that is not retryable, fails the step and the run. A cancelled run never sends a waiting or queued retry.
+
+Verified: unit tests and sqlmock tests, with the full suite passing under `-race` and lint at 0 issues.
+
+Not verified yet: the `make_interval` wait, the `retry_at` guard on the start, `DueRetries`, and the `updated_at` triggers have only been checked against the fake repo and sqlmock. They have not been run against Postgres. The end-to-end check on the Docker stack (`HANG_PCT=100` with a short `HANG_DURATION`, and `INC_FAIL_PCT` with a fixed `CHAOS_SEED`) is still to do.
+
+The acceptance conflict still applies. Check 5 counts every attempt, so it fails if a retry happens. It is only run on a clean stack, with the fault settings at `0`.
