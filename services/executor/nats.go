@@ -21,15 +21,23 @@ func connectStreams(ctx context.Context, nc *nats.Conn) (jetstream.JetStream, er
 	if err != nil {
 		return nil, fmt.Errorf("jetstream: %w", err)
 	}
+	if err := ensureStreams(ctx, js); err != nil {
+		return nil, err
+	}
+	return js, nil
+}
+
+// ensureStreams creates or updates the streams the drivers talk over.
+func ensureStreams(ctx context.Context, js jetstream.JetStream) error {
 	for _, cfg := range []jetstream.StreamConfig{
 		{Name: messages.CommandStream, Subjects: []string{messages.CommandFilter}, Retention: jetstream.WorkQueuePolicy},
 		{Name: messages.ResultStream, Subjects: []string{messages.ResultFilter}},
 	} {
 		if _, err := js.CreateOrUpdateStream(ctx, cfg); err != nil {
-			return nil, fmt.Errorf("stream %s: %w", cfg.Name, err)
+			return fmt.Errorf("stream %s: %w", cfg.Name, err)
 		}
 	}
-	return js, nil
+	return nil
 }
 
 // subscribeResults consumes results durably. A result is acked only when handle

@@ -11,3 +11,5 @@ Move the driver's JetStream setup from adapter.go to nats.go.
 Move required to common, and dataKey to messages.
 >move multiple tests to suite shape
 >use list of tests like in outcomes files for ease of use
+>Stream-manager seam so Start and connectStreams can be unit-tested. 
+>Test executor/nats.go with the bus fakes, including ack-only-on-nil. 
