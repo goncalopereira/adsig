@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+
+	"github.com/automata-tech/distributed-systems-interview/services/common/messages"
 )
 
 // stepStates converts a run's steps to the scheduler's input.
@@ -49,7 +51,7 @@ func (e *Executor) dispatch(ctx context.Context, runID, stepName, device string)
 	if err != nil {
 		return err
 	}
-	if err := e.pub.Publish(ctx, commandSubject+device, data); err != nil {
+	if err := e.pub.Publish(ctx, messages.CommandSubject(device), data); err != nil {
 		// Put the step back so the next dispatch can try again.
 		if _, revertErr := e.repo.SetStepStatus(ctx, runID, stepName, StepRunning, StepPending); revertErr != nil {
 			return fmt.Errorf("publish %s: %v; revert: %w", stepName, err, revertErr)

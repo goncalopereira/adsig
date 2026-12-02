@@ -19,6 +19,27 @@ type fakeRepo struct {
 	runErr    error // SetRunStatus fails
 	stepErr   error // SetStepStatus to running fails
 	revertErr error // SetStepStatus to pending fails
+	resultErr error // SetStepResult fails
+}
+
+func (f *fakeRepo) SetStepResult(ctx context.Context, runID, stepName, to, errMsg, dataRef string) (bool, error) {
+	if f.resultErr != nil {
+		return false, f.resultErr
+	}
+	for i := range f.steps {
+		s := &f.steps[i]
+		if s.Name == stepName && s.Status == StepRunning {
+			s.Status = to
+			if errMsg != "" {
+				s.Error = &errMsg
+			}
+			if dataRef != "" {
+				s.DataRef = &dataRef
+			}
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (f *fakeRepo) InsertRun(ctx context.Context, runID, workflowName string, steps []StepTemplate) error {

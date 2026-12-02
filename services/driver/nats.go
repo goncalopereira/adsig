@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -52,12 +51,3 @@ func (d jsDelivery) Data() []byte                  { return d.msg.Data() }
 func (d jsDelivery) Ack() error                    { return d.msg.Ack() }
 func (d jsDelivery) Nak(delay time.Duration) error { return d.msg.NakWithDelay(delay) }
 func (d jsDelivery) Term() error                   { return d.msg.Term() }
-
-type jsPublisher struct {
-	js jetstream.JetStream
-}
-
-func (p jsPublisher) Publish(ctx context.Context, subject string, data []byte) error {
-	_, err := p.js.Publish(ctx, subject, data)
-	return err
-}

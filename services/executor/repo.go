@@ -40,6 +40,7 @@ type stepRepo interface {
 	ListRunIDs(ctx context.Context) ([]string, error)
 	SetRunStatus(ctx context.Context, runID, from, to string) (bool, error)
 	SetStepStatus(ctx context.Context, runID, stepName, from, to string) (bool, error)
+	SetStepResult(ctx context.Context, runID, stepName, to, errMsg, dataRef string) (bool, error)
 }
 
 type pgRepo struct {
@@ -135,9 +136,25 @@ func (r pgRepo) ListRunIDs(ctx context.Context) ([]string, error) {
 // SetRunStatus moves a run from one status to another. It reports false if the run was not in `from`.
 func (r pgRepo) SetRunStatus(ctx context.Context, runID, from, to string) (bool, error) {
 	res, err := r.db.ExecContext(ctx,
-		`UPDATE runs SET status = $1, started_at = CASE WHEN $1 = 'running' THEN now() ELSE started_at END
+		`UPDATE runs SET status = $1,
+		        started_at  = CASE WHEN $1 = 'running' THEN now() ELSE started_at END,
+		        finished_at = CASE WHEN $1 IN ('completed', 'failed') THEN now() ELSE finished_at END
 		   WHERE id = $2 AND status = $3`,
 		to, runID, from)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// SetStepResult records a step's outcome. It only applies to a running step.
+func (r pgRepo) SetStepResult(ctx context.Context, runID, stepName, to, errMsg, dataRef string) (bool, error) {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE steps SET status = $1, finished_at = now(),
+		        error = NULLIF($2, ''), data_ref = NULLIF($3, '')
+		   WHERE run_id = $4 AND name = $5 AND status = $6`,
+		to, errMsg, dataRef, runID, stepName, StepRunning)
 	if err != nil {
 		return false, err
 	}

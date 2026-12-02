@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/automata-tech/distributed-systems-interview/services/common/bus"
 	"github.com/automata-tech/distributed-systems-interview/services/common/storage"
 	"github.com/automata-tech/distributed-systems-interview/services/driver/instrument"
 )
@@ -34,7 +35,7 @@ func Serve(ctx context.Context, inst *instrument.Instrument, nc *nats.Conn, st *
 	if err != nil {
 		return err
 	}
-	return serveWith(ctx, jsConsumer{cons: cons}, inst, jsPublisher{js: js}, st)
+	return serveWith(ctx, jsConsumer{cons: cons}, inst, bus.JetStreamPublisher{JS: js}, st)
 }
 
 // Instrument is the part of the instrument the driver uses. The real
@@ -68,14 +69,18 @@ func serveWith(ctx context.Context, cons consumer, in Instrument, pub Publisher,
 		cmd, err := validateCommand(d.Data())
 		if err != nil {
 			log.Printf("driver %s: terminating command: %v", in.DeviceID(), err)
-			d.Term()
+			if termErr := d.Term(); termErr != nil {
+				log.Printf("driver %s: term: %v", in.DeviceID(), termErr)
+			}
 			return
 		}
 		// The consumer filters by subject, but the payload's device is what the
 		// command says to run on. A mismatch is acked so it is not redelivered
 		// to this driver, and never run here.
 		if cmd.Device != in.DeviceID() {
-			d.Ack()
+			if ackErr := d.Ack(); ackErr != nil {
+				log.Printf("driver %s: ack: %v", in.DeviceID(), ackErr)
+			}
 			return
 		}
 		err = handleCommand(ctx, in, pub, store, cmd)
@@ -97,9 +102,13 @@ func serveWith(ctx context.Context, cons consumer, in Instrument, pub Publisher,
 func settle(d Delivery, err error) {
 	switch {
 	case err == nil:
-		d.Ack()
+		if ackErr := d.Ack(); ackErr != nil {
+			log.Printf("driver: ack: %v", ackErr)
+		}
 	case errors.Is(err, instrument.ErrBusy):
-		d.Nak(busyRetryDelay)
+		if nakErr := d.Nak(busyRetryDelay); nakErr != nil {
+			log.Printf("driver: nak: %v", nakErr)
+		}
 	}
 }
 

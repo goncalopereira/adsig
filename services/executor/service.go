@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/automata-tech/distributed-systems-interview/services/common/bus"
 	"github.com/automata-tech/distributed-systems-interview/services/common/storage"
 )
 
@@ -31,10 +32,11 @@ var errNotStarted = errors.New("executor not started")
 //
 // The drivers' side is services/driver/adapter.go.
 type Executor struct {
-	nc      *nats.Conn
-	storage *storage.Storage
-	repo    stepRepo
-	pub     commandPublisher
+	nc          *nats.Conn
+	storage     *storage.Storage
+	repo        stepRepo
+	pub         bus.Publisher
+	stopResults func()
 }
 
 func NewExecutor(db *sql.DB, nc *nats.Conn, st *storage.Storage) *Executor {
@@ -42,19 +44,28 @@ func NewExecutor(db *sql.DB, nc *nats.Conn, st *storage.Storage) *Executor {
 }
 
 // Start is called once, when the executor process starts. It creates the
-// streams the drivers talk over.
+// streams the drivers talk over, and starts consuming their results.
 func (e *Executor) Start(ctx context.Context) error {
-	pub, err := connectStreams(ctx, e.nc)
+	js, err := connectStreams(ctx, e.nc)
 	if err != nil {
 		return err
 	}
-	e.pub = pub
-	log.Printf("executor: started, streams ready, but nothing consumes results yet")
+	e.pub = bus.JetStreamPublisher{JS: js}
+	stop, err := subscribeResults(ctx, js, e.handleResult)
+	if err != nil {
+		return err
+	}
+	e.stopResults = stop
+	log.Printf("executor: started, consuming results")
 	return nil
 }
 
 // Close is called once, when the executor process stops.
-func (e *Executor) Close() {}
+func (e *Executor) Close() {
+	if e.stopResults != nil {
+		e.stopResults()
+	}
+}
 
 func (e *Executor) CreateRun(ctx context.Context, workflowName string, steps []StepTemplate) (RunView, error) {
 	runID := "run-" + randomHex(6)
