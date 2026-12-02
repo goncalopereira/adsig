@@ -20,6 +20,9 @@ import (
 )
 
 func main() {
+	if err := ValidateRetryWait(); err != nil {
+		log.Fatal(err)
+	}
 	if err := bus.ValidateAckWait(); err != nil {
 		log.Fatal(err)
 	}
