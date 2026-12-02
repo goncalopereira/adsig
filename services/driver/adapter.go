@@ -17,6 +17,8 @@ import (
 
 const busyRetryDelay = 10 * time.Second
 
+var errDataNotRecoverable = errors.New("job already completed with data, bytes not recoverable")
+
 // Serve is the driver side of the work. This file is yours.
 //
 // It connects one instrument to the rest of the system. It is called once when
@@ -34,7 +36,7 @@ func Serve(ctx context.Context, inst *instrument.Instrument, nc *nats.Conn, st *
 		FilterSubject: "lab.command." + inst.DeviceID(),
 		AckPolicy:     jetstream.AckExplicitPolicy,
 		AckWait:       5 * time.Minute,
-		MaxDeliver:    5,
+		MaxDeliver:    -1,
 	})
 	if err != nil {
 		return err
@@ -132,30 +134,39 @@ type JobResult struct {
 	DataRef   string `json:"data_ref,omitempty"`
 }
 
+func latestExecution(st instrument.Status, jobID string) (instrument.Execution, bool) {
+	for i := len(st.Executions) - 1; i >= 0; i-- {
+		if st.Executions[i].JobID == jobID {
+			return st.Executions[i], true
+		}
+	}
+	return instrument.Execution{}, false
+}
+
 func reconcile(in Instrument, jobID string, out instrument.Outcome) error {
 	want := instrument.OutcomeCompleted
 	if out.Error != "" {
 		want = instrument.OutcomeFailed
 	}
-	st := in.Status()
-	for i := len(st.Executions) - 1; i >= 0; i-- {
-		e := st.Executions[i]
-		if e.JobID != jobID {
-			continue
-		}
-		if e.Outcome != want {
-			return fmt.Errorf("job %s: instrument says %s, outcome was %s", jobID, e.Outcome, want)
-		}
-		return nil
+	e, ok := latestExecution(in.Status(), jobID)
+	if !ok {
+		return fmt.Errorf("job %s: no ledger entry after run", jobID)
 	}
-	return fmt.Errorf("job %s: no ledger entry after run", jobID)
+	if e.Outcome != want {
+		return fmt.Errorf("job %s: instrument says %s, outcome was %s", jobID, e.Outcome, want)
+	}
+	return nil
 }
 
 // handleCommand runs one job on the instrument and publishes its result.
-// It refuses to start if the instrument is busy.
+// A job the ledger already has is answered from the ledger, not run again.
 func handleCommand(ctx context.Context, in Instrument, pub Publisher, store Store, cmd JobCommand) error {
-	if st := in.Status(); st.Busy {
+	st := in.Status()
+	if st.Busy {
 		return fmt.Errorf("%w: %s is busy with %s", instrument.ErrBusy, in.DeviceID(), st.CurrentJobID)
+	}
+	if e, ok := latestExecution(st, cmd.JobID); ok {
+		return replay(ctx, in, pub, cmd, e)
 	}
 
 	job := instrument.Job{JobID: cmd.JobID, RunID: cmd.RunID, StepName: cmd.StepName}
@@ -167,13 +178,7 @@ func handleCommand(ctx context.Context, in Instrument, pub Publisher, store Stor
 		return err
 	}
 
-	res := JobResult{
-		JobID:    cmd.JobID,
-		RunID:    cmd.RunID,
-		StepName: cmd.StepName,
-		Device:   in.DeviceID(),
-		Status:   "completed",
-	}
+	res := newResult(in, cmd, "completed")
 	if out.Error != "" {
 		res.Status = "failed"
 		res.Error = out.Error
@@ -186,7 +191,37 @@ func handleCommand(ctx context.Context, in Instrument, pub Publisher, store Stor
 		}
 		res.DataRef = ref
 	}
+	return publishResult(ctx, pub, res)
+}
 
+// replay answers a command for a job the ledger already holds.
+func replay(ctx context.Context, in Instrument, pub Publisher, cmd JobCommand, e instrument.Execution) error {
+	switch {
+	case e.Outcome == instrument.OutcomeCompleted && e.DataSHA256 != nil:
+		return errDataNotRecoverable
+	case e.Outcome == instrument.OutcomeCompleted:
+		return publishResult(ctx, pub, newResult(in, cmd, "completed"))
+	case e.Outcome == instrument.OutcomeFailed:
+		res := newResult(in, cmd, "failed")
+		res.Error = e.Error
+		res.Retryable = in.FailuresRetryable()
+		return publishResult(ctx, pub, res)
+	default:
+		return fmt.Errorf("job %s: previous execution ended %s", cmd.JobID, e.Outcome)
+	}
+}
+
+func newResult(in Instrument, cmd JobCommand, status string) JobResult {
+	return JobResult{
+		JobID:    cmd.JobID,
+		RunID:    cmd.RunID,
+		StepName: cmd.StepName,
+		Device:   in.DeviceID(),
+		Status:   status,
+	}
+}
+
+func publishResult(ctx context.Context, pub Publisher, res JobResult) error {
 	data, err := json.Marshal(res)
 	if err != nil {
 		return err

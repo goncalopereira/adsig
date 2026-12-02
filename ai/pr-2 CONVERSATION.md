@@ -19,3 +19,4 @@ write happy path test to driver/instrument
 >mock only, and mock unit test happy path
 >show me list of unit tests for Adapter states
 >show me 5-10 and possible refactor for simplicity
+>show remaining tests proposal
