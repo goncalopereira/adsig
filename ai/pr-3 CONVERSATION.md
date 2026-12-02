@@ -56,3 +56,4 @@ Phase 5 depends on everything.
 >proposal, mapper between entities, only service can map contract to different layer
 >proposal, extract mapper for service
 >review archiectural boundaries and cotnracts from repo against golangci
+>review amount of code and file sprawl for exercise and boundaries
