@@ -310,3 +310,42 @@ Rows: E1, E4, E6, D1 and D2 for each of the three devices, S1, and R with seeds 
 - Expected outcomes are in this file, not in the script. A person compares the evidence with them.
 - Only the default workflow is used, and only two random seeds.
 - `results/` is untracked, so the evidence is not part of the repository or the PR.
+
+### Adversarial review: findings to decide on
+
+Read-only review of the code against industry practice. Nothing was run against the Docker stack, so each finding is marked as verified by reading or suspected.
+
+**High**
+
+1. **Every transient error waits out the 5-minute ack wait** (verified). Consumers use a 5-minute `AckWait` (`bus.go`), with no delayed nak or backoff for ordinary errors and no progress heartbeat. A driver cut off for 10 s, or an executor killed mid-handling, can leave a step stuck for about 5 minutes. The wrapper's 300 s timeout is the same length, so a recovering row can be reported as `timeout`. Decision needed: a short ack wait, delayed nak on retryable errors, or both.
+2. **A storage outage during a plate read can destroy good data** (verified). If `Put` fails, the message is not acked and the measurement exists only in memory. On redelivery, replay finds the ledger entry with a SHA but no stored object, publishes `data_lost`, and the step fails. This contradicts the README and the S1 note, which say re-reading is safe. Decision needed: retry the store in-process before giving up, and whether `data_lost` should be retryable.
+
+**Medium**
+
+3. **`StartRun` is not atomic, and nothing repairs a stuck run** (verified). The run is marked `running` in one transaction and dispatched in another. If the process dies in between, the run stays `running` with every step `pending`, and only a new start call resumes it. Decision needed: a periodic sweep of running runs with nothing in flight.
+4. **Bad messages are redelivered forever** (verified). Unprocessable results and commands are neither acked nor terminated, and `MaxDeliver` is unlimited. This can happen after a database reset that leaves NATS data behind. Decision needed: a finite `MaxDeliver` with a dead-letter subject, or `Term` for known-bad messages.
+5. **Cancel cannot stop a command already published** (verified). `CancelRun` deletes only unpublished outbox rows. A command already in the stream will still run on the instrument, so the physical record and the API record can diverge. This is recorded as a limit; a stop-before-run check in the driver would narrow it.
+6. **Possible lock-order inversion between cancel and step updates** (read only, not reproduced). The trigger that bumps the run on each step write means cancel (run, then steps) and a step result (step, then run) can lock in opposite orders. Fix would be to lock the run row first in every path.
+7. **The timeline reflects the executor's view, not the device's** (verified). `started_at` is stamped when the outbox row is written, so a disconnected device appears busy for the whole outage. Each retry overwrites the start time, and a hung attempt's time on the device is lost.
+
+**Low**
+
+8. **The 30-second retry wait is misjustified** (verified). The instrument is already free when the executor learns of a hang, so the wait is dead time. It also adds about 60 seconds to a hang followed by a retry, which exceeds the 90-second acceptance timeout. Decision needed: remove the wait, or justify it with backoff and jitter.
+9. **`advanceDue` stops at the first error** (verified). One run whose advance keeps failing starves every later due retry on each tick.
+10. **`updated_at` is not monotonic and every step write locks the run row** (verified). The triggers use transaction start time, so a late-committing transaction can write an older value. Every step write also takes the run row lock.
+11. **Results and outbox rows are never deleted** (verified). `LAB_RESULTS` has default limits retention, and published outbox rows are kept.
+12. **Two clocks decide retry timing** (verified). The Go clock decides whether a step is waiting; the database guard uses `now()`. Clock skew causes polling noise, not unsafe starts.
+
+**Chaos tooling**
+
+13. **No verdicts, so nothing can report a failure** (verified). `chaos_run.sh` always exits 0, and the `all` index records only the run status. Nothing checks dependency order, duplicate executions, or data integrity. E1 asserts nothing and never starts its run.
+14. **The random rows barely fire** (verified by re-running the generator). With `--for 10`, seed 7 gives one fault at about 7 s and seed 11 gives one 2-second storage outage that may miss the plate reader's write. With `--for` of 3 or less, no fault fires, and nothing records whether one did.
+15. **The readiness check can be wrong** (verified for the first part). Drivers log "ready" before they connect to NATS or create their consumer, so a row can start before its driver can receive. The log-based check may also fail spuriously under `pipefail` (suspected).
+16. **Failures are masked** (verified). Start calls are not checked, a timed-out wait falls through and applies the fault anyway, an empty run id is not caught, and HTTP calls have no time limit, so a poll can block well past the timeout while the executor is disconnected.
+17. **The `all` index can report the wrong row** (verified). If a row exits before creating its folder, the index picks up an older folder for that row.
+
+**Decisions needed before the next chaos run**
+
+- Ack wait and retry delay (findings 1, 8): these decide whether a 10-second outage recovers in seconds or minutes.
+- Storage retry and `data_lost` (finding 2): this is a correctness question for the plate reader, not just a test question.
+- Verdicts in the wrapper (finding 13): without them, a result file is not evidence.
