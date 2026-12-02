@@ -351,3 +351,19 @@ func TestDrainOutboxThroughDB(t *testing.T) {
 		})
 	}
 }
+
+func TestSetStepResultPendingLeavesStepOpen(t *testing.T) {
+	db, dbMock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	dbMock.ExpectExec(`finished_at = CASE WHEN \$1 = 'pending' THEN NULL ELSE now\(\) END`).
+		WithArgs(StepPending, "instrument error", "", "run-1", "read", StepRunning, 1).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	ok, err := pgRepo{db: db}.SetStepResult(context.Background(), "run-1", "read", 1, StepPending, "instrument error", "")
+
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NoError(t, dbMock.ExpectationsWereMet())
+}

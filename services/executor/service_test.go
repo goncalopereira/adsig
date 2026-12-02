@@ -38,6 +38,7 @@ func (f *fakeRepo) ApplyDecision(ctx context.Context, runID string, d Decision) 
 			if s.Name == st.Name && s.Status == StepPending {
 				s.Status = StepRunning
 				s.Attempts++
+				s.Error = nil
 				f.nextID++
 				rows = append(rows, outboxRow{ID: f.nextID, RunID: runID, StepName: s.Name, DeviceID: s.DeviceID, Attempt: s.Attempts})
 				break

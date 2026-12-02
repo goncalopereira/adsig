@@ -202,6 +202,10 @@ func (e *Executor) dispatchPending(ctx context.Context) error {
 	})
 }
 
+// maxAttempts is how many times a step may run. A retryable failure within the
+// limit starts the next attempt; a failure at the limit fails the step.
+const maxAttempts = 3
+
 // handleResult records one driver result on its step, then advances the run.
 // Unreadable results and unknown statuses are dropped, since redelivering them would never help.
 func (e *Executor) handleResult(ctx context.Context, data []byte) error {
@@ -217,7 +221,11 @@ func (e *Executor) handleResult(ctx context.Context, data []byte) error {
 	}
 	// A result for a step that is no longer running changes nothing, but the run
 	// still advances, so a retry after a failed dispatch can finish the work.
-	if _, err := e.repo.SetStepResult(ctx, res.RunID, res.StepName, res.Attempt, status, res.Error, res.DataRef); err != nil {
+	to := status
+	if status == StepFailed && retryable(res) && res.Attempt < maxAttempts {
+		to = StepPending
+	}
+	if _, err := e.repo.SetStepResult(ctx, res.RunID, res.StepName, res.Attempt, to, res.Error, res.DataRef); err != nil {
 		return err
 	}
 	return e.advance(ctx, res.RunID)

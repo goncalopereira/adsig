@@ -220,7 +220,8 @@ func (r pgRepo) CancelRun(ctx context.Context, runID string) (bool, error) {
 // is the step's current one and the step is still running.
 func (r pgRepo) SetStepResult(ctx context.Context, runID, stepName string, attempt int, to, errMsg, dataRef string) (bool, error) {
 	res, err := r.db.ExecContext(ctx,
-		`UPDATE steps SET status = $1, finished_at = now(),
+		`UPDATE steps SET status = $1,
+		        finished_at = CASE WHEN $1 = 'pending' THEN NULL ELSE now() END,
 		        error = NULLIF($2, ''), data_ref = NULLIF($3, '')
 		   WHERE run_id = $4 AND name = $5 AND status = $6 AND attempts = $7`,
 		to, errMsg, dataRef, runID, stepName, StepRunning, attempt)
@@ -244,7 +245,7 @@ func (r pgRepo) ApplyDecision(ctx context.Context, runID string, d Decision) ([]
 	for _, s := range d.Starts {
 		row := outboxRow{RunID: runID, StepName: s.Name, DeviceID: s.DeviceID}
 		err := tx.QueryRowContext(ctx,
-			`UPDATE steps SET status = $1, started_at = now(), attempts = attempts + 1
+			`UPDATE steps SET status = $1, started_at = now(), attempts = attempts + 1, error = NULL
 			   WHERE run_id = $2 AND name = $3 AND status = $4
 			   RETURNING attempts`,
 			StepRunning, runID, s.Name, StepPending).Scan(&row.Attempt)
