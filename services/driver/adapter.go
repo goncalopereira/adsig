@@ -71,6 +71,9 @@ func serveWith(ctx context.Context, cons consumer, in Instrument, pub Publisher,
 			d.Term()
 			return
 		}
+		// The consumer filters by subject, but the payload's device is what the
+		// command says to run on. A mismatch is acked so it is not redelivered
+		// to this driver, and never run here.
 		if cmd.Device != in.DeviceID() {
 			d.Ack()
 			return
@@ -120,7 +123,7 @@ func validateCommand(data []byte) (JobCommand, error) {
 }
 
 // handleCommand admits one command: refuses it while the instrument is busy,
-// answers it from the ledger if the job already has an execution, and runs it otherwise.
+// replays it from the ledger if the job already has an execution, and runs it otherwise.
 func handleCommand(ctx context.Context, in Instrument, pub Publisher, store Store, cmd JobCommand) error {
 	st := in.Status()
 	if st.Busy {
@@ -132,25 +135,45 @@ func handleCommand(ctx context.Context, in Instrument, pub Publisher, store Stor
 	return runFresh(ctx, in, pub, store, cmd)
 }
 
-// replay publishes the outcome the ledger already holds, without running the job again.
-func replay(ctx context.Context, in Instrument, pub Publisher, store Store, cmd JobCommand, prior instrument.Execution) error {
-	res, err := resultFor(in, cmd, prior.Outcome, prior.Error)
+// runFresh runs the job, confirms the ledger recorded the outcome Run reported,
+// stores any data, and publishes the result.
+func runFresh(ctx context.Context, in Instrument, pub Publisher, store Store, cmd JobCommand) error {
+	out, err := in.Run(ctx, jobOf(cmd))
 	if err != nil {
 		return err
 	}
-	if prior.Outcome == instrument.OutcomeCompleted && prior.DataSHA256 != nil {
-		ref, err := recoverData(ctx, store, cmd, *prior.DataSHA256)
-		switch {
-		case errors.Is(err, errDataLost):
-			res.Status = "data_lost"
-			res.Error = err.Error()
-		case err != nil:
+	exec, err := ledgerEntry(in, cmd.JobID)
+	if err != nil {
+		return err
+	}
+	if want := outcomeOf(out); exec.Outcome != want {
+		return fmt.Errorf("job %s: instrument says %s, outcome was %s", cmd.JobID, exec.Outcome, want)
+	}
+	var dataRef string
+	if exec.Outcome == instrument.OutcomeCompleted && len(out.Data) > 0 {
+		if dataRef, err = store.Put(ctx, dataKey(cmd), out.Data); err != nil {
 			return err
-		default:
-			res.DataRef = ref
 		}
 	}
-	return publishResult(ctx, pub, res)
+	return publishOutcome(ctx, in, pub, cmd, exec, dataRef)
+}
+
+// replay publishes what the ledger already holds for a job, without running it again.
+func replay(ctx context.Context, in Instrument, pub Publisher, store Store, cmd JobCommand, prior instrument.Execution) error {
+	if prior.Outcome != instrument.OutcomeCompleted || prior.DataSHA256 == nil {
+		return publishOutcome(ctx, in, pub, cmd, prior, "")
+	}
+	ref, err := recoverData(ctx, store, cmd, *prior.DataSHA256)
+	switch {
+	case errors.Is(err, errDataLost):
+		res := baseResult(in, cmd)
+		res.Status = statusDataLost
+		res.Error = err.Error()
+		return publishResult(ctx, pub, res)
+	case err != nil:
+		return err
+	}
+	return publishOutcome(ctx, in, pub, cmd, prior, ref)
 }
 
 // recoverData finds a completed job's stored data and checks it against the ledger digest.
@@ -174,29 +197,6 @@ func recoverData(ctx context.Context, store Store, cmd JobCommand, wantSHA strin
 	return store.Ref(key), nil
 }
 
-// runFresh runs the job, checks the ledger agrees with what Run reported, stores
-// any data, and publishes the result.
-func runFresh(ctx context.Context, in Instrument, pub Publisher, store Store, cmd JobCommand) error {
-	out, err := in.Run(ctx, jobOf(cmd))
-	if err != nil {
-		return err
-	}
-	outcome := outcomeOf(out)
-	if err := verifyLedger(in, cmd.JobID, outcome); err != nil {
-		return err
-	}
-	res, err := resultFor(in, cmd, outcome, out.Error)
-	if err != nil {
-		return err
-	}
-	if outcome == instrument.OutcomeCompleted && len(out.Data) > 0 {
-		if res.DataRef, err = store.Put(ctx, dataKey(cmd), out.Data); err != nil {
-			return err
-		}
-	}
-	return publishResult(ctx, pub, res)
-}
-
 func jobOf(cmd JobCommand) instrument.Job {
 	return instrument.Job{JobID: cmd.JobID, RunID: cmd.RunID, StepName: cmd.StepName}
 }
@@ -208,16 +208,13 @@ func outcomeOf(out instrument.Outcome) string {
 	return instrument.OutcomeCompleted
 }
 
-// verifyLedger checks the instrument's record of the job matches the outcome Run reported.
-func verifyLedger(in Instrument, jobID, outcome string) error {
-	recorded, ok := latestExecution(in.Status(), jobID)
+// ledgerEntry reads the job's latest execution from the instrument's ledger now.
+func ledgerEntry(in Instrument, jobID string) (instrument.Execution, error) {
+	exec, ok := latestExecution(in.Status(), jobID)
 	if !ok {
-		return fmt.Errorf("job %s: no ledger entry after run", jobID)
+		return instrument.Execution{}, fmt.Errorf("job %s: no ledger entry", jobID)
 	}
-	if recorded.Outcome != outcome {
-		return fmt.Errorf("job %s: instrument says %s, outcome was %s", jobID, recorded.Outcome, outcome)
-	}
-	return nil
+	return exec, nil
 }
 
 func latestExecution(st instrument.Status, jobID string) (instrument.Execution, bool) {
@@ -229,28 +226,33 @@ func latestExecution(st instrument.Status, jobID string) (instrument.Execution, 
 	return instrument.Execution{}, false
 }
 
-// resultFor is the only place an instrument outcome becomes a published status.
-func resultFor(in Instrument, cmd JobCommand, outcome, errMsg string) (JobResult, error) {
-	res := JobResult{
+// publishOutcome is the only place a ledger execution becomes a published result.
+func publishOutcome(ctx context.Context, in Instrument, pub Publisher, cmd JobCommand, exec instrument.Execution, dataRef string) error {
+	res := baseResult(in, cmd)
+	res.DataRef = dataRef
+	switch exec.Outcome {
+	case instrument.OutcomeCompleted:
+		res.Status = statusCompleted
+	case instrument.OutcomeFailed:
+		res.Status = statusFailed
+		res.Error = exec.Error
+		res.Retryable = in.FailuresRetryable()
+	case instrument.OutcomeHung:
+		res.Status = statusHung
+		res.Error = exec.Error
+	default:
+		return fmt.Errorf("job %s: previous execution ended %s", cmd.JobID, exec.Outcome)
+	}
+	return publishResult(ctx, pub, res)
+}
+
+func baseResult(in Instrument, cmd JobCommand) JobResult {
+	return JobResult{
 		JobID:    cmd.JobID,
 		RunID:    cmd.RunID,
 		StepName: cmd.StepName,
 		Device:   in.DeviceID(),
 	}
-	switch outcome {
-	case instrument.OutcomeCompleted:
-		res.Status = "completed"
-	case instrument.OutcomeFailed:
-		res.Status = "failed"
-		res.Error = errMsg
-		res.Retryable = in.FailuresRetryable()
-	case instrument.OutcomeHung:
-		res.Status = "hung"
-		res.Error = errMsg
-	default:
-		return JobResult{}, fmt.Errorf("job %s: previous execution ended %s", cmd.JobID, outcome)
-	}
-	return res, nil
 }
 
 func publishResult(ctx context.Context, pub Publisher, res JobResult) error {

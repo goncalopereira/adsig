@@ -28,6 +28,14 @@ type JobCommand struct {
 	Device   string `json:"device"`
 }
 
+// Result statuses published on lab.result.<device>.
+const (
+	statusCompleted = "completed"
+	statusFailed    = "failed"
+	statusHung      = "hung"
+	statusDataLost  = "data_lost"
+)
+
 type JobResult struct {
 	JobID     string `json:"job_id"`
 	RunID     string `json:"run_id"`
