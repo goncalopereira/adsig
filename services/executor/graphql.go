@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/99designs/gqlgen/graphql/handler"
+	"github.com/99designs/gqlgen/graphql/handler/extension"
 	"github.com/99designs/gqlgen/graphql/handler/transport"
 	"github.com/vektah/gqlparser/v2/gqlerror"
 )
@@ -145,8 +146,10 @@ func toWorkflows(set *WorkflowSet) ([]*Workflow, error) {
 
 // NewGraphQLHandler serves the schema at /graphql. Only POST is accepted: the
 // client sends a query in the body, and there are no subscriptions to upgrade.
+// Introspection is on, so tools can read the schema from the server.
 func NewGraphQLHandler(r *Resolver) http.Handler {
 	srv := handler.New(NewExecutableSchema(Config{Resolvers: r}))
 	srv.AddTransport(transport.POST{})
+	srv.Use(extension.Introspection{})
 	return srv
 }
