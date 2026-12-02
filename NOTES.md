@@ -255,7 +255,7 @@ Scenarios the system must survive, grouped by the fault that causes them. "Check
 
 | # | Scenario | Expected record | Checks | Tested by |
 | --- | --- | --- | --- | --- |
-| S1 | Storage down when a plate reader completes | `Put` fails; command not acked; replay stores the data on redelivery | 7 if storage is still down at check time | Driver unit tested (replay); chaos not run |
+| S1 | Storage down when a plate reader completes | `Put` fails; command not acked; on redelivery replay finds the ledger SHA but no object and publishes `data_lost`, so the step fails | 1, 2, 7 | Chaos run: FAIL, as predicted (`results/S1-20261202-182458`). Earlier note wrongly said replay stores the data; replay has no data to store. |
 | S2 | Storage down during a replay of a completed job | Recovery fails; redelivered until storage returns | 7 | Partly unit tested |
 | S3 | Object missing after completion | `DATA_LOST` published; step fails; not retryable | 1, 7 | Driver unit tested |
 
@@ -349,3 +349,11 @@ Read-only review of the code against industry practice. Nothing was run against 
 - Ack wait and retry delay (findings 1, 8): these decide whether a 10-second outage recovers in seconds or minutes.
 - Storage retry and `data_lost` (finding 2): this is a correctness question for the plate reader, not just a test question.
 - Verdicts in the wrapper (finding 13): without them, a result file is not evidence.
+
+### Correction: storage and re-reading
+
+An earlier note said re-reading the plate reader was safe, and that replay would store the data on redelivery. That was wrong. Replay has only the ledger entry, not the measurement, so it cannot store anything. Storage was in the chaos matrix as row S1, but it was not run until later, and the earlier "unit tested" label covered only the replay path, not the outage.
+
+Result: S1 with `ACK_WAIT=10s` and a 10 s storage outage during the plate read gives FAIL. The read step ends `failed` with "completed job's data is missing or does not match the ledger". The run is `failed`, and the other six steps are completed.
+
+This confirms the adversarial review's data-loss finding (high severity). It is a correctness problem, not only a test gap. Open decision: retry the store in-process before giving up, and whether `data_lost` should be retryable.
