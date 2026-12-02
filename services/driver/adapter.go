@@ -9,10 +9,13 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/automata-tech/distributed-systems-interview/services/common/storage"
 	"github.com/automata-tech/distributed-systems-interview/services/driver/instrument"
 )
+
+const busyRetryDelay = 10 * time.Second
 
 // Serve is the driver side of the work. This file is yours.
 //
@@ -22,7 +25,21 @@ import (
 //
 // The instrument is in instrument/instrument.go. Read it, but do not change it.
 func Serve(ctx context.Context, inst *instrument.Instrument, nc *nats.Conn, st *storage.Storage) error {
-	return serveWith(ctx, natsSubscriber{nc: nc}, "lab.command."+inst.DeviceID(), inst, natsPublisher{nc: nc}, st)
+	js, err := jetstream.New(nc)
+	if err != nil {
+		return err
+	}
+	cons, err := js.CreateOrUpdateConsumer(ctx, "LAB_COMMANDS", jetstream.ConsumerConfig{
+		Durable:       "driver-" + inst.DeviceID(),
+		FilterSubject: "lab.command." + inst.DeviceID(),
+		AckPolicy:     jetstream.AckExplicitPolicy,
+		AckWait:       5 * time.Minute,
+		MaxDeliver:    5,
+	})
+	if err != nil {
+		return err
+	}
+	return serveWith(ctx, jsConsumer{cons: cons}, inst, jsPublisher{js: js}, st)
 }
 
 // Instrument is the part of the instrument the driver uses. The real
@@ -36,9 +53,9 @@ type Instrument interface {
 	ProducesData() bool
 }
 
-// Publisher sends a result to NATS.
+// Publisher stores a result in JetStream and returns its ack.
 type Publisher interface {
-	Publish(ctx context.Context, subject string, data []byte) error
+	Publish(ctx context.Context, subject string, data []byte) (*jetstream.PubAck, error)
 }
 
 // Store keeps measurement data and returns its ref.
@@ -50,21 +67,29 @@ var (
 	_ Instrument = (*instrument.Instrument)(nil)
 )
 
-func serveWith(ctx context.Context, subs subscriber, subject string, in Instrument, pub Publisher, store Store) error {
-	sub, err := subs.Subscribe(subject, func(m *nats.Msg) {
-		cmd, err := validateCommand(m.Data)
+func serveWith(ctx context.Context, cons consumer, in Instrument, pub Publisher, store Store) error {
+	stop, err := cons.Consume(func(d Delivery) {
+		cmd, err := validateCommand(d.Data())
 		if err != nil {
-			log.Printf("driver %s: dropping command: %v", in.DeviceID(), err)
+			log.Printf("driver %s: terminating command: %v", in.DeviceID(), err)
+			d.Term()
 			return
 		}
-		if err := handleCommand(ctx, in, pub, store, cmd); err != nil {
+		err = handleCommand(ctx, in, pub, store, cmd)
+		switch {
+		case err == nil:
+			d.Ack()
+		case errors.Is(err, instrument.ErrBusy):
+			log.Printf("driver %s: job %s waits for the instrument", in.DeviceID(), cmd.JobID)
+			d.Nak(busyRetryDelay)
+		default:
 			log.Printf("driver %s: job %s: %v", in.DeviceID(), cmd.JobID, err)
 		}
 	})
 	if err != nil {
 		return err
 	}
-	defer sub.Unsubscribe()
+	defer stop()
 	<-ctx.Done()
 	return ctx.Err()
 }
@@ -130,7 +155,7 @@ func reconcile(in Instrument, jobID string, out instrument.Outcome) error {
 // It refuses to start if the instrument is busy.
 func handleCommand(ctx context.Context, in Instrument, pub Publisher, store Store, cmd JobCommand) error {
 	if st := in.Status(); st.Busy {
-		return fmt.Errorf("%s is busy with %s", in.DeviceID(), st.CurrentJobID)
+		return fmt.Errorf("%w: %s is busy with %s", instrument.ErrBusy, in.DeviceID(), st.CurrentJobID)
 	}
 
 	job := instrument.Job{JobID: cmd.JobID, RunID: cmd.RunID, StepName: cmd.StepName}
@@ -166,5 +191,6 @@ func handleCommand(ctx context.Context, in Instrument, pub Publisher, store Stor
 	if err != nil {
 		return err
 	}
-	return pub.Publish(ctx, "lab.result."+res.Device, data)
+	_, err = pub.Publish(ctx, "lab.result."+res.Device, data)
+	return err
 }

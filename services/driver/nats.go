@@ -2,34 +2,49 @@ package main
 
 import (
 	"context"
+	"time"
 
-	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 )
 
-type subscriber interface {
-	Subscribe(subject string, cb nats.MsgHandler) (unsubscriber, error)
+type Delivery interface {
+	Data() []byte
+	Ack() error
+	Nak(delay time.Duration) error
+	Term() error
 }
 
-type unsubscriber interface {
-	Unsubscribe() error
+type consumer interface {
+	Consume(handler func(Delivery)) (func(), error)
 }
 
-type natsSubscriber struct {
-	nc *nats.Conn
+type jsConsumer struct {
+	cons jetstream.Consumer
 }
 
-func (s natsSubscriber) Subscribe(subject string, cb nats.MsgHandler) (unsubscriber, error) {
-	sub, err := s.nc.Subscribe(subject, cb)
+func (c jsConsumer) Consume(handler func(Delivery)) (func(), error) {
+	cc, err := c.cons.Consume(func(m jetstream.Msg) {
+		handler(jsDelivery{msg: m})
+	})
 	if err != nil {
 		return nil, err
 	}
-	return sub, nil
+	return func() { cc.Stop() }, nil
 }
 
-type natsPublisher struct {
-	nc *nats.Conn
+type jsDelivery struct {
+	msg jetstream.Msg
 }
 
-func (p natsPublisher) Publish(_ context.Context, subject string, data []byte) error {
-	return p.nc.Publish(subject, data)
+func (d jsDelivery) Data() []byte                  { return d.msg.Data() }
+func (d jsDelivery) Ack() error                    { return d.msg.Ack() }
+func (d jsDelivery) Nak(delay time.Duration) error { return d.msg.NakWithDelay(delay) }
+func (d jsDelivery) Term() error                   { return d.msg.Term() }
+
+type jsPublisher struct {
+	js jetstream.JetStream
+}
+
+func (p jsPublisher) Publish(ctx context.Context, subject string, data []byte) (*jetstream.PubAck, error) {
+	return p.js.Publish(ctx, subject, data)
 }
