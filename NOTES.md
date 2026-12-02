@@ -84,3 +84,75 @@ TODO
    is, and whether you drew it on purpose.
 6. **How long you spent.**
 
+
+## GraphQL and HTTP mapping
+
+Both interfaces call the same `Executor` methods, so they return the same data and status values. Each GraphQL operation maps to one HTTP route:
+
+| GraphQL | HTTP | Calls |
+| --- | --- | --- |
+| `query runs` | `GET /runs` | `Executor.ListRuns` |
+| `query run(id)` | `GET /runs/{id}` | `Executor.GetRun` |
+| `query workflows` | `GET /workflows` | `LoadWorkflows` |
+| `query timeline(runId)` | `GET /runs/{id}/timeline` | `Executor.GetRun`, then offsets |
+| `mutation createRun(workflowName)` | `POST /runs` | `LoadWorkflows`, then `Executor.CreateRun` |
+| `mutation startRun(id)` | `POST /runs/{id}/start` | `Executor.StartRun` |
+| `mutation cancelRun(id)` | `POST /runs/{id}/cancel` | `Executor.CancelRun` |
+
+`GET /health` is not exposed through GraphQL.
+
+Where the two can drift, and how we guard it:
+
+- **Timeline offsets.** The offset logic lives in `api.go`'s `timeline` handler, which is fixed. GraphQL needs the same offsets, so they are written twice. A parity test runs the HTTP route and the GraphQL query for the same run and compares the data.
+- **Default workflow and unknown workflow.** The `createRun` handler applies both rules. GraphQL applies them too, and the parity test covers this.
+- **Errors.** HTTP returns 404 for a missing run and 400 for an unknown workflow. GraphQL returns the same conditions as errors with codes `NOT_FOUND` and `BAD_REQUEST`. The meaning matches, but the wire form differs.
+
+The rule: the executor's data and status rules live in the core. Each interface only translates. Anything duplicated gets a parity test.
+
+Mounting: `/graphql` is added in `main.go` in front of `api.Routes()`. `api.go` is not changed, since it is a fixed contract.
+
+### Known difference: start before the executor has started
+
+Calling start before `Executor.Start` has run returns different results on the two interfaces:
+
+- HTTP `POST /runs/{id}/start`: 500. `writeError` has no case for `errNotStarted`, so it falls through to the default.
+- GraphQL `startRun`: `FAILED_PRECONDITION`.
+
+`api.go` is a fixed contract, so the HTTP side stays as it is. The GraphQL side keeps the code from the roadmap. The parity test `TestParityStartBeforeStart` asserts both results, so the difference is visible in the test suite.
+
+### Tests for the GraphQL layer
+
+- `graphql_test.go`: each operation and error code, through the GraphQL handler, against the executor fake.
+- `graphql_parity_test.go`: the same operation through the HTTP route and the GraphQL handler, with the results compared field by field. Covers run, runs, timeline offsets, workflows, createRun with the default and with an unknown name, not-found on start and cancel, and the start and cancel results.
+
+### Open: test the mux
+
+`main.go` builds the outer mux inline, so nothing tests it. The plan is to move the construction into a function, and test that `/graphql` and `/runs` route to the right handler, that an unknown path returns 404, and that a wrong method returns 405. `main.go` would only call the function.
+
+### GraphQL schema: decisions
+
+The schema is in `services/executor/graphql_schema.graphql`. It is a view of the run record, not a second model.
+
+**Why `Run` and `Step` mirror `RunView` and `StepView`.** Scientists already read the record over HTTP, and the record must be the same whichever interface they use. Mirroring the types keeps that true by construction, and the parity tests check it. The alternative was a separate GraphQL model, which would give two records that could disagree.
+
+**Why statuses are lowercase enums.** The HTTP API reports `pending`, `running`, `completed`, `failed`, and `cancelled`. Using the same words means a client can compare the two interfaces without translating. GraphQL enum names are normally uppercase, so this is a deliberate departure.
+
+**Why `Step` exposes `dataRef`.** It is the one place a scientist gets the location of a plate reader's data, as `s3://bucket/key`. The format is fixed by the HTTP API and read by the checks, so it is exposed unchanged rather than split into bucket and key.
+
+**Why `run` and `timeline` are nullable.** A missing run returns `null` with a `NOT_FOUND` error, so the client can tell "no such run" from "the query failed". Errors carry the detail, and data is not invented for a missing run.
+
+**Why mutations return the full `Run`.** A client that starts or cancels a run usually needs the new status and steps in the same response. Returning the run avoids a follow-up query, and it matches what the HTTP routes return.
+
+**How a client follows a run.** `Run.updatedAt` moves whenever the run or any of its steps changes. A client polls `run(id)` and compares `updatedAt` with the last value it saw; if it is unchanged, nothing has happened. The alternative is subscriptions over WebSockets, which the README's scope does not require, so polling is the choice.
+
+`updatedAt` is kept in the database by two triggers in `db/init.sql`: one bumps the run on every run write, and one bumps the parent run on every step insert or update. Triggers cover every write path, so no query has to set it. The trade-off is that the behavior is in the schema, not in Go. The HTTP shape does not change: `RunView.UpdatedAt` is tagged `json:"-"`, and a test checks that the HTTP JSON has no `updatedAt` key.
+
+**Planned changes, not yet made:**
+
+1. Paginate `runs` with `limit` and `offset`. Without it, the list is unbounded.
+2. Consider `Run.timeline` as a field, since a scientist moves from a run to its timeline. The offsets are still computed in one place.
+
+**Deliberately not changed:**
+
+- A structured `dataRef`. Extra fields can be added later without breaking the string the checks read.
+- Ledger details, such as execution ids and attempts. The executor does not store them, so exposing them would need a new store.

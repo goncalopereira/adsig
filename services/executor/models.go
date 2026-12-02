@@ -44,4 +44,6 @@ type RunView struct {
 	StartedAt    *time.Time `json:"started_at"`
 	FinishedAt   *time.Time `json:"finished_at"`
 	Steps        []StepView `json:"steps"`
+	// Not part of the HTTP shape (json:"-"). GraphQL exposes it as updatedAt.
+	UpdatedAt time.Time `json:"-"`
 }

@@ -12,6 +12,7 @@ func toRunView(run runRow, steps []stepRow) RunView {
 		WorkflowName: run.WorkflowName,
 		Status:       run.Status,
 		CreatedAt:    run.CreatedAt,
+		UpdatedAt:    run.UpdatedAt,
 		StartedAt:    run.StartedAt,
 		FinishedAt:   run.FinishedAt,
 		Steps:        []StepView{},

@@ -154,26 +154,6 @@ func offsetMs(t *time.Time, origin time.Time) *int64 {
 	return &ms
 }
 
-// timelineView is the response of GET /runs/{id}/timeline. Offsets are in
-// milliseconds from the start of the run.
-type timelineView struct {
-	RunID           string         `json:"run_id"`
-	Status          string         `json:"status"`
-	TotalDurationMs *int64         `json:"total_duration_ms"`
-	Steps           []timelineStep `json:"steps"`
-}
-
-type timelineStep struct {
-	Name          string   `json:"name"`
-	DeviceID      string   `json:"device_id"`
-	Status        string   `json:"status"`
-	DependsOn     []string `json:"depends_on"`
-	StartOffsetMs *int64   `json:"start_offset_ms"`
-	EndOffsetMs   *int64   `json:"end_offset_ms"`
-	Error         *string  `json:"error"`
-	DataRef       *string  `json:"data_ref"`
-}
-
 // timeline shows when each step occupied its device, relative to the start of the run.
 func (a *API) timeline(w http.ResponseWriter, r *http.Request) {
 	rv, err := a.executor.GetRun(r.Context(), r.PathValue("id"))
@@ -185,23 +165,23 @@ func (a *API) timeline(w http.ResponseWriter, r *http.Request) {
 	if rv.StartedAt != nil {
 		origin = *rv.StartedAt
 	}
-	steps := []timelineStep{}
+	steps := []map[string]any{}
 	for _, st := range rv.Steps {
-		steps = append(steps, timelineStep{
-			Name:          st.Name,
-			DeviceID:      st.DeviceID,
-			Status:        st.Status,
-			DependsOn:     st.DependsOn,
-			StartOffsetMs: offsetMs(st.StartedAt, origin),
-			EndOffsetMs:   offsetMs(st.FinishedAt, origin),
-			Error:         st.Error,
-			DataRef:       st.DataRef,
+		steps = append(steps, map[string]any{
+			"name":            st.Name,
+			"device_id":       st.DeviceID,
+			"status":          st.Status,
+			"depends_on":      st.DependsOn,
+			"start_offset_ms": offsetMs(st.StartedAt, origin),
+			"end_offset_ms":   offsetMs(st.FinishedAt, origin),
+			"error":           st.Error,
+			"data_ref":        st.DataRef,
 		})
 	}
-	writeJSON(w, http.StatusOK, timelineView{
-		RunID:           rv.ID,
-		Status:          rv.Status,
-		TotalDurationMs: offsetMs(rv.FinishedAt, origin),
-		Steps:           steps,
+	writeJSON(w, http.StatusOK, map[string]any{
+		"run_id":            rv.ID,
+		"status":            rv.Status,
+		"total_duration_ms": offsetMs(rv.FinishedAt, origin),
+		"steps":             steps,
 	})
 }
