@@ -139,7 +139,9 @@ reset_stack() {
   wait_ready
 }
 
-# wait_ready: every service has started, and every instrument is idle.
+# wait_ready: every service has started, every instrument is idle, and no
+# instrument has a failure or hang rate. The rates come from the environment that
+# compose inherits, so an exported *_PCT would otherwise leak into every row.
 wait_ready() {
   local i ok svc p
   for i in $(seq 1 "$READY_TIMEOUT"); do
@@ -150,7 +152,8 @@ wait_ready() {
       docker compose logs --no-color "$svc" 2>/dev/null | grep -q "ready" || ok=0
     done
     for p in 7101 7102 7103; do
-      curl -sf --max-time 3 "localhost:$p/status" | jq -e '.busy == false' >/dev/null 2>&1 || ok=0
+      curl -sf --max-time 3 "localhost:$p/status" \
+        | jq -e '.busy == false and .fail_pct == 0 and .hang_pct == 0' >/dev/null 2>&1 || ok=0
     done
     if [ "$ok" -eq 1 ]; then say "stack ready after ${i}s"; return 0; fi
     sleep 1
