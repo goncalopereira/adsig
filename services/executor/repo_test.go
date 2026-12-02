@@ -17,7 +17,7 @@ import (
 
 var (
 	runColumns  = []string{"id", "workflow_name", "status", "created_at", "updated_at", "started_at", "finished_at"}
-	stepColumns = []string{"name", "device_id", "depends_on", "status", "attempts", "started_at", "finished_at", "error", "data_ref"}
+	stepColumns = []string{"name", "device_id", "depends_on", "status", "attempts", "retry_at", "started_at", "finished_at", "error", "data_ref"}
 )
 
 // expectGetRun queues the two reads GetRun makes: the run, then its steps.
@@ -28,7 +28,7 @@ func expectGetRun(m sqlmock.Sqlmock, runStatus, stepStatus string) {
 		WillReturnRows(sqlmock.NewRows(runColumns).AddRow("run-1", "plate-run", runStatus, createdAt, createdAt, nil, nil))
 	m.ExpectQuery(`FROM steps WHERE run_id`).
 		WithArgs("run-1").
-		WillReturnRows(sqlmock.NewRows(stepColumns).AddRow("read", "plate-reader-1", "{}", stepStatus, 1, nil, nil, nil, nil))
+		WillReturnRows(sqlmock.NewRows(stepColumns).AddRow("read", "plate-reader-1", "{}", stepStatus, 1, nil, nil, nil, nil, nil))
 }
 
 func TestStartRunHappyPathThroughDB(t *testing.T) {
@@ -357,13 +357,28 @@ func TestSetStepResultPendingLeavesStepOpen(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
 
-	dbMock.ExpectExec(`finished_at = CASE WHEN \$1 = 'pending' THEN NULL ELSE now\(\) END`).
-		WithArgs(StepPending, "instrument error", "", "run-1", "read", StepRunning, 1).
+	dbMock.ExpectExec(`retry_at = CASE WHEN \$1 = 'pending' THEN now\(\) \+ make_interval`).
+		WithArgs(StepPending, "instrument error", "", "run-1", "read", StepRunning, 1, retryDelay.Seconds()).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	ok, err := pgRepo{db: db}.SetStepResult(context.Background(), "run-1", "read", 1, StepPending, "instrument error", "")
 
 	require.NoError(t, err)
 	require.True(t, ok)
+	require.NoError(t, dbMock.ExpectationsWereMet())
+}
+
+func TestDueRetriesThroughDB(t *testing.T) {
+	db, dbMock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	dbMock.ExpectQuery(`retry_at <= now\(\)`).
+		WillReturnRows(sqlmock.NewRows([]string{"run_id"}).AddRow("run-1"))
+
+	ids, err := pgRepo{db: db}.DueRetries(context.Background())
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"run-1"}, ids)
 	require.NoError(t, dbMock.ExpectationsWereMet())
 }

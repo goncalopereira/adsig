@@ -31,6 +31,9 @@ type StepView struct {
 	StartedAt  *time.Time `json:"started_at"`
 	FinishedAt *time.Time `json:"finished_at"`
 	Error      *string    `json:"error"`
+	// Not part of the HTTP shape (json:"-"). The step waits until this time
+	// before its next attempt, and the service uses it to hold the step back.
+	RetryAt *time.Time `json:"-"`
 	// Where the step's data is stored, as s3://bucket/key. Only steps that
 	// produce data (the plate reader) have one.
 	DataRef *string `json:"data_ref"`

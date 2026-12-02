@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -261,7 +262,7 @@ func retryResult(status string, attempt int, retryable bool) []byte {
 	return data
 }
 
-func TestRetryableFailureStartsNextAttempt(t *testing.T) {
+func TestRetryableFailureWaitsThenStartsNextAttempt(t *testing.T) {
 	for _, status := range []string{messages.StatusFailed, messages.StatusHung} {
 		t.Run(status, func(t *testing.T) {
 			read := stepRow{Name: "read", DeviceID: "plate-reader-1", DependsOn: []string{}, Status: StepRunning, Attempts: 1}
@@ -273,9 +274,19 @@ func TestRetryableFailureStartsNextAttempt(t *testing.T) {
 			require.NoError(t, ex.handleResult(context.Background(), retryResult(status, 1, true)))
 			require.NoError(t, ex.dispatchPending(context.Background()))
 
+			require.Equal(t, StepPending, repo.steps[0].Status, "the step waits, visibly pending")
+			require.NotNil(t, repo.steps[0].RetryAt)
+			require.Equal(t, 1, repo.steps[0].Attempts, "nothing has started yet")
+			require.Equal(t, RunRunning, repo.run.Status, "a waiting retry keeps the run going")
+			require.Empty(t, pub.Published)
+
+			past := time.Now().Add(-time.Second)
+			repo.steps[0].RetryAt = &past
+			require.NoError(t, ex.advanceDue(context.Background()))
+			require.NoError(t, ex.dispatchPending(context.Background()))
+
 			require.Equal(t, 2, repo.steps[0].Attempts)
 			require.Equal(t, StepRunning, repo.steps[0].Status)
-			require.Equal(t, RunRunning, repo.run.Status, "a retry keeps the run going")
 			require.Len(t, pub.Published, 1)
 			var cmd messages.JobCommand
 			require.NoError(t, json.Unmarshal(pub.Published[0].Data, &cmd))

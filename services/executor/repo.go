@@ -28,6 +28,7 @@ type stepRow struct {
 	DependsOn  []string
 	Status     string
 	Attempts   int
+	RetryAt    *time.Time
 	StartedAt  *time.Time
 	FinishedAt *time.Time
 	Error      *string
@@ -60,6 +61,8 @@ type stepRepo interface {
 	// SetStepResult records an attempt's outcome. It applies only while that
 	// attempt is the step's current one and the step is still running.
 	SetStepResult(ctx context.Context, runID, stepName string, attempt int, to, errMsg, dataRef string) (bool, error)
+	// DueRetries returns the runs that have a step whose retry wait has passed.
+	DueRetries(ctx context.Context) ([]string, error)
 }
 
 // outboxRow is one command waiting to be published. The command itself is built
@@ -118,7 +121,7 @@ func (r pgRepo) FindRun(ctx context.Context, runID string) (runRow, bool, error)
 
 func (r pgRepo) ListSteps(ctx context.Context, runID string) ([]stepRow, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT name, device_id, depends_on, status, attempts, started_at, finished_at, error, data_ref
+		`SELECT name, device_id, depends_on, status, attempts, retry_at, started_at, finished_at, error, data_ref
 		   FROM steps WHERE run_id = $1 ORDER BY position`, runID)
 	if err != nil {
 		return nil, fmt.Errorf("list steps of %s: %w", runID, err)
@@ -129,7 +132,7 @@ func (r pgRepo) ListSteps(ctx context.Context, runID string) ([]stepRow, error) 
 		var st stepRow
 		var deps pq.StringArray
 		if err := rows.Scan(&st.Name, &st.DeviceID, &deps, &st.Status, &st.Attempts,
-			&st.StartedAt, &st.FinishedAt, &st.Error, &st.DataRef); err != nil {
+			&st.RetryAt, &st.StartedAt, &st.FinishedAt, &st.Error, &st.DataRef); err != nil {
 			return nil, fmt.Errorf("scan step of %s: %w", runID, err)
 		}
 		st.DependsOn = []string(deps)
@@ -222,14 +225,39 @@ func (r pgRepo) SetStepResult(ctx context.Context, runID, stepName string, attem
 	res, err := r.db.ExecContext(ctx,
 		`UPDATE steps SET status = $1,
 		        finished_at = CASE WHEN $1 = 'pending' THEN NULL ELSE now() END,
+		        retry_at = CASE WHEN $1 = 'pending' THEN now() + make_interval(secs => $8) ELSE NULL END,
 		        error = NULLIF($2, ''), data_ref = NULLIF($3, '')
 		   WHERE run_id = $4 AND name = $5 AND status = $6 AND attempts = $7`,
-		to, errMsg, dataRef, runID, stepName, StepRunning, attempt)
+		to, errMsg, dataRef, runID, stepName, StepRunning, attempt, retryDelay.Seconds())
 	if err != nil {
 		return false, err
 	}
 	n, err := res.RowsAffected()
 	return n == 1, err
+}
+
+// DueRetries lists the runs with a step whose retry wait has passed, so the
+// relay can start those attempts.
+func (r pgRepo) DueRetries(ctx context.Context) ([]string, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT DISTINCT s.run_id FROM steps s JOIN runs r ON r.id = s.run_id
+		   WHERE s.status = 'pending' AND s.retry_at <= now() AND r.status = 'running'`)
+	if err != nil {
+		return nil, fmt.Errorf("list due retries: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan due retry: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list due retries: %w", err)
+	}
+	return ids, nil
 }
 
 // ApplyDecision is one transaction, so a step is never marked running without
@@ -245,8 +273,9 @@ func (r pgRepo) ApplyDecision(ctx context.Context, runID string, d Decision) ([]
 	for _, s := range d.Starts {
 		row := outboxRow{RunID: runID, StepName: s.Name, DeviceID: s.DeviceID}
 		err := tx.QueryRowContext(ctx,
-			`UPDATE steps SET status = $1, started_at = now(), attempts = attempts + 1, error = NULL
+			`UPDATE steps SET status = $1, started_at = now(), attempts = attempts + 1, error = NULL, retry_at = NULL
 			   WHERE run_id = $2 AND name = $3 AND status = $4
+			     AND (retry_at IS NULL OR retry_at <= now())
 			   RETURNING attempts`,
 			StepRunning, runID, s.Name, StepPending).Scan(&row.Attempt)
 		if errors.Is(err, sql.ErrNoRows) {

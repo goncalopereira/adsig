@@ -26,6 +26,7 @@ CREATE TABLE steps (
     depends_on  TEXT[]      NOT NULL DEFAULT '{}',
     status      TEXT        NOT NULL DEFAULT 'pending',
     attempts    INT         NOT NULL DEFAULT 0,
+    retry_at    TIMESTAMPTZ,
     started_at  TIMESTAMPTZ,
     finished_at TIMESTAMPTZ,
     error       TEXT,
