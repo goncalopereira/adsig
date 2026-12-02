@@ -124,3 +124,34 @@ Calling start before `Executor.Start` has run returns different results on the t
 
 - `graphql_test.go`: each operation and error code, through the GraphQL handler, against the executor fake.
 - `graphql_parity_test.go`: the same operation through the HTTP route and the GraphQL handler, with the results compared field by field. Covers run, runs, timeline offsets, workflows, createRun with the default and with an unknown name, not-found on start and cancel, and the start and cancel results.
+
+### Open: test the mux
+
+`main.go` builds the outer mux inline, so nothing tests it. The plan is to move the construction into a function, and test that `/graphql` and `/runs` route to the right handler, that an unknown path returns 404, and that a wrong method returns 405. `main.go` would only call the function.
+
+### GraphQL schema: decisions
+
+The schema is in `services/executor/graphql_schema.graphql`. It is a view of the run record, not a second model.
+
+**Why `Run` and `Step` mirror `RunView` and `StepView`.** Scientists already read the record over HTTP, and the record must be the same whichever interface they use. Mirroring the types keeps that true by construction, and the parity tests check it. The alternative was a separate GraphQL model, which would give two records that could disagree.
+
+**Why statuses are lowercase enums.** The HTTP API reports `pending`, `running`, `completed`, `failed`, and `cancelled`. Using the same words means a client can compare the two interfaces without translating. GraphQL enum names are normally uppercase, so this is a deliberate departure.
+
+**Why `Step` exposes `dataRef`.** It is the one place a scientist gets the location of a plate reader's data, as `s3://bucket/key`. The format is fixed by the HTTP API and read by the checks, so it is exposed unchanged rather than split into bucket and key.
+
+**Why `run` and `timeline` are nullable.** A missing run returns `null` with a `NOT_FOUND` error, so the client can tell "no such run" from "the query failed". Errors carry the detail, and data is not invented for a missing run.
+
+**Why mutations return the full `Run`.** A client that starts or cancels a run usually needs the new status and steps in the same response. Returning the run avoids a follow-up query, and it matches what the HTTP routes return.
+
+**Known gap: how a client follows a run.** The schema has no field that changes when a run changes, so a client that wants to follow a run must re-read it. The planned fix is a `version` field on `Run`, bumped on every status write. That needs a `db/init.sql` column and is not implemented yet. The alternative is subscriptions over WebSockets, which the README's scope does not require, so polling on `version` is the choice.
+
+**Planned changes, not yet made:**
+
+1. Add `version` to `Run`, for polling.
+2. Paginate `runs` with `limit` and `offset`. Without it, the list is unbounded.
+3. Consider `Run.timeline` as a field, since a scientist moves from a run to its timeline. The offsets are still computed in one place.
+
+**Deliberately not changed:**
+
+- A structured `dataRef`. Extra fields can be added later without breaking the string the checks read.
+- Ledger details, such as execution ids and attempts. The executor does not store them, so exposing them would need a new store.
