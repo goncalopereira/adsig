@@ -237,3 +237,14 @@ func TestGraphQLRunUpdatedAt(t *testing.T) {
 	require.Empty(t, errs)
 	require.Equal(t, updated.Format(time.RFC3339Nano), data["run"].(map[string]any)["updatedAt"])
 }
+
+func TestGraphQLIntrospection(t *testing.T) {
+	h := newGraphQL(&Executor{repo: &graphqlRepo{&fakeRepo{}}, pub: newPublisher()}, testWorkflows)
+
+	data, errs := gqlDo(t, h, `{ __schema { queryType { name } mutationType { name } } }`)
+
+	require.Empty(t, errs)
+	schema := data["__schema"].(map[string]any)
+	require.Equal(t, "Query", schema["queryType"].(map[string]any)["name"])
+	require.Equal(t, "Mutation", schema["mutationType"].(map[string]any)["name"])
+}

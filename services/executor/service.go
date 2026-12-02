@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -228,10 +229,43 @@ func (e *Executor) dispatchPending(ctx context.Context) error {
 // limit starts the next attempt; a failure at the limit fails the step.
 const maxAttempts = 3
 
+// defaultRetryDelay matches the default hang duration of the drivers.
+const defaultRetryDelay = 30 * time.Second
+
 // retryDelay is how long a step waits after a retryable failure before its next
-// attempt. It matches the default hang duration, so a hung instrument can free
-// itself first.
-const retryDelay = 30 * time.Second
+// attempt. It is the hang duration (HANG_DURATION), so a hung instrument has
+// time to free itself first. The wait is one value for every device.
+var retryDelay = mustRetryDelay()
+
+func mustRetryDelay() time.Duration {
+	d, err := retryWait(os.Getenv("HANG_DURATION"))
+	if err != nil {
+		return defaultRetryDelay
+	}
+	return d
+}
+
+// retryWait parses HANG_DURATION. Unset means the default; a value that is set
+// but unusable is an error, which ValidateRetryWait reports at startup.
+func retryWait(raw string) (time.Duration, error) {
+	if raw == "" {
+		return defaultRetryDelay, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("HANG_DURATION must be a duration such as 30s, got %q", raw)
+	}
+	if d <= 0 {
+		return 0, fmt.Errorf("HANG_DURATION must be positive, got %q", raw)
+	}
+	return d, nil
+}
+
+// ValidateRetryWait returns an error if HANG_DURATION is set to something unusable.
+func ValidateRetryWait() error {
+	_, err := retryWait(os.Getenv("HANG_DURATION"))
+	return err
+}
 
 // handleResult records one driver result on its step, then advances the run.
 // Unreadable results and unknown statuses are dropped, since redelivering them would never help.

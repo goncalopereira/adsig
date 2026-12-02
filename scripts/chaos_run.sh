@@ -103,6 +103,14 @@ case "$ACK_WAIT" in
   *) echo "ACK_WAIT must be a duration such as 10s or 5m, got '$ACK_WAIT'" >&2; exit 2 ;;
 esac
 
+# HANG_DURATION is the hang the drivers simulate, and the executor's retry wait.
+# One value is passed to the executor and the drivers through the same override.
+HANG_DURATION=${HANG_DURATION:-30s}
+case "$HANG_DURATION" in
+  [0-9]*[smh]|[0-9]*ms) ;;
+  *) echo "HANG_DURATION must be a duration such as 30s, got '$HANG_DURATION'" >&2; exit 2 ;;
+esac
+
 STAMP=$(date +%Y%m%d-%H%M%S)
 OUT="results/$ROW-$STAMP"
 mkdir -p "$OUT"
@@ -117,6 +125,7 @@ services:
   executor:
     environment:
       - ACK_WAIT=$ACK_WAIT
+      - HANG_DURATION=$HANG_DURATION
   liquid-handler-1:
     environment:
       - ACK_WAIT=$ACK_WAIT
@@ -128,7 +137,7 @@ services:
       - ACK_WAIT=$ACK_WAIT
 YAML
 COMPOSE=(docker compose -f docker-compose.yml -f "$OVERRIDE")
-say "ack wait for this row: $ACK_WAIT (override: $OVERRIDE)"
+say "ack wait for this row: $ACK_WAIT, hang duration: $HANG_DURATION (override: $OVERRIDE)"
 
 # A row that cannot be judged at all (no run, no start) is a FAIL with no record.
 die_row() {
