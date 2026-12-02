@@ -13,16 +13,10 @@ type StepState struct {
 	Status    string
 }
 
-// StartedStep is one step to start, on the device that runs it.
-type StartedStep struct {
-	Name     string
-	DeviceID string
-}
-
 // Decision is what the executor should do next for a run.
 type Decision struct {
 	// Starts is the steps to start now, in workflow order.
-	Starts []StartedStep
+	Starts []StepState
 	// RunStatus is RunCompleted or RunFailed when nothing is running and nothing
 	// can start. It is empty while the run can still move.
 	RunStatus string
@@ -72,15 +66,15 @@ func NextSteps(steps []StepState) []string {
 // A run finishes when no step is running and none can start. It is failed if any
 // step failed, and completed otherwise. A failed step leaves its dependents pending.
 func Decide(steps []StepState) Decision {
-	devices := map[string]string{}
+	byName := map[string]StepState{}
 	for _, s := range steps {
-		devices[s.Name] = s.DeviceID
+		byName[s.Name] = s
 	}
 
 	var d Decision
 	names := NextSteps(steps)
 	for _, name := range names {
-		d.Starts = append(d.Starts, StartedStep{Name: name, DeviceID: devices[name]})
+		d.Starts = append(d.Starts, byName[name])
 	}
 	if len(names) > 0 || anyRunning(steps) {
 		return d

@@ -160,7 +160,7 @@ func (e *Executor) applyDecision(ctx context.Context, runID string, d Decision) 
 
 // startStep marks one step running, then publishes its command. The conditional
 // update means a step is started at most once.
-func (e *Executor) startStep(ctx context.Context, runID string, s StartedStep) error {
+func (e *Executor) startStep(ctx context.Context, runID string, s StepState) error {
 	marked, err := e.repo.SetStepStatus(ctx, runID, s.Name, StepPending, StepRunning)
 	if err != nil {
 		return fmt.Errorf("mark %s running: %w", s.Name, err)

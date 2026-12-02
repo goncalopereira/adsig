@@ -34,7 +34,7 @@ func TestStepStatesKeepsSchedulingFields(t *testing.T) {
 }
 
 func TestToJobCommandIsStableForRedispatch(t *testing.T) {
-	cmd := toJobCommand("run-1", StartedStep{Name: "read", DeviceID: "plate-reader-1"})
+	cmd := toJobCommand("run-1", StepState{Name: "read", DeviceID: "plate-reader-1"})
 
 	require.Equal(t, messages.JobCommand{JobID: "run-1-read", RunID: "run-1", StepName: "read", Device: "plate-reader-1"}, cmd)
 }

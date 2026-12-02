@@ -43,7 +43,7 @@ func stepStates(rv RunView) []StepState {
 
 // toJobCommand maps a start decision to the command the driver receives.
 // JobID is stable, so a redispatch is the same job.
-func toJobCommand(runID string, s StartedStep) messages.JobCommand {
+func toJobCommand(runID string, s StepState) messages.JobCommand {
 	return messages.JobCommand{
 		JobID:    runID + "-" + s.Name,
 		RunID:    runID,

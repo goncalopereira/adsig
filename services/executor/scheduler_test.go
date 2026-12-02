@@ -76,5 +76,5 @@ func TestDecideStartsStepOnItsDevice(t *testing.T) {
 
 	d := Decide(steps)
 
-	require.Equal(t, []StartedStep{{Name: "read", DeviceID: "plate-reader-1"}}, d.Starts)
+	require.Equal(t, steps, d.Starts)
 }
