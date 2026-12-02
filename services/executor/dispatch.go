@@ -4,38 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-
-	"github.com/nats-io/nats.go/jetstream"
 )
-
-const (
-	commandStreamName = "LAB_COMMANDS"
-	resultStreamName  = "LAB_RESULTS"
-	commandSubject    = "lab.command."
-)
-
-// JobCommand is what the executor sends a driver. The driver's copy lives in
-// services/driver/messages.go; the two must agree on the JSON.
-type JobCommand struct {
-	JobID    string `json:"job_id"`
-	RunID    string `json:"run_id"`
-	StepName string `json:"step_name"`
-	Device   string `json:"device"`
-}
-
-// commandPublisher sends a command to a subject.
-type commandPublisher interface {
-	Publish(ctx context.Context, subject string, data []byte) error
-}
-
-type jsCommandPublisher struct {
-	js jetstream.JetStream
-}
-
-func (p jsCommandPublisher) Publish(ctx context.Context, subject string, data []byte) error {
-	_, err := p.js.Publish(ctx, subject, data)
-	return err
-}
 
 // stepStates converts a run's steps to the scheduler's input.
 func stepStates(rv RunView) []StepState {
@@ -47,13 +16,14 @@ func stepStates(rv RunView) []StepState {
 }
 
 // dispatchReady sends a command for every step the scheduler says can start now.
-func (e *Executor) dispatchReady(ctx context.Context, runID string) error {
-	rv, err := e.GetRun(ctx, runID)
-	if err != nil {
-		return err
+// A failure stops the loop; a later StartRun on the same run dispatches the rest.
+func (e *Executor) dispatchReady(ctx context.Context, rv RunView) error {
+	devices := map[string]string{}
+	for _, s := range rv.Steps {
+		devices[s.Name] = s.DeviceID
 	}
 	for _, name := range NextSteps(stepStates(rv)) {
-		if err := e.dispatch(ctx, runID, name, deviceOf(rv, name)); err != nil {
+		if err := e.dispatch(ctx, rv.ID, name, devices[name]); err != nil {
 			return err
 		}
 	}
@@ -61,7 +31,7 @@ func (e *Executor) dispatchReady(ctx context.Context, runID string) error {
 }
 
 // dispatch marks the step running, then publishes its command. The conditional
-// update in MarkStepRunning means a step is dispatched at most once.
+// update in SetStepStatus means a step is dispatched at most once.
 func (e *Executor) dispatch(ctx context.Context, runID, stepName, device string) error {
 	marked, err := e.repo.SetStepStatus(ctx, runID, stepName, StepPending, StepRunning)
 	if err != nil {
@@ -87,13 +57,4 @@ func (e *Executor) dispatch(ctx context.Context, runID, stepName, device string)
 		return fmt.Errorf("publish %s: %w", stepName, err)
 	}
 	return nil
-}
-
-func deviceOf(rv RunView, stepName string) string {
-	for _, s := range rv.Steps {
-		if s.Name == stepName {
-			return s.DeviceID
-		}
-	}
-	return ""
 }

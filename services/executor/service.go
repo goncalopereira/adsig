@@ -10,7 +10,6 @@ import (
 	"log"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/automata-tech/distributed-systems-interview/services/common/storage"
 )
@@ -21,6 +20,8 @@ var ErrRunNotFound = errors.New("run not found")
 
 // ErrNotImplemented is turned into a 501 by the API.
 var ErrNotImplemented = errors.New("not implemented")
+
+var errNotStarted = errors.New("executor not started")
 
 // Executor is the executor side of the work. This file is yours.
 //
@@ -43,19 +44,11 @@ func NewExecutor(db *sql.DB, nc *nats.Conn, st *storage.Storage) *Executor {
 // Start is called once, when the executor process starts. It creates the
 // streams the drivers talk over.
 func (e *Executor) Start(ctx context.Context) error {
-	js, err := jetstream.New(e.nc)
+	pub, err := connectStreams(ctx, e.nc)
 	if err != nil {
-		return fmt.Errorf("jetstream: %w", err)
+		return err
 	}
-	for _, cfg := range []jetstream.StreamConfig{
-		{Name: commandStreamName, Subjects: []string{commandSubject + ">"}, Retention: jetstream.WorkQueuePolicy},
-		{Name: resultStreamName, Subjects: []string{"lab.result.>"}},
-	} {
-		if _, err := js.CreateOrUpdateStream(ctx, cfg); err != nil {
-			return fmt.Errorf("stream %s: %w", cfg.Name, err)
-		}
-	}
-	e.pub = jsCommandPublisher{js: js}
+	e.pub = pub
 	log.Printf("executor: started, streams ready, but nothing consumes results yet")
 	return nil
 }
@@ -71,17 +64,25 @@ func (e *Executor) CreateRun(ctx context.Context, workflowName string, steps []S
 	return e.GetRun(ctx, runID)
 }
 
-// StartRun moves a pending run to running and dispatches the steps that can start.
-// A run that is not pending is returned as it is.
+// StartRun moves a pending run to running, then dispatches every step that can start.
+// Calling it again on a running run dispatches whatever is still ready, so a failed
+// dispatch is retried by calling StartRun again. Finished runs are returned unchanged.
 func (e *Executor) StartRun(ctx context.Context, runID string) (RunView, error) {
-	started, err := e.repo.SetRunStatus(ctx, runID, RunPending, RunRunning)
-	if err != nil {
+	if e.pub == nil {
+		return RunView{}, errNotStarted
+	}
+	if _, err := e.repo.SetRunStatus(ctx, runID, RunPending, RunRunning); err != nil {
 		return RunView{}, fmt.Errorf("start run %s: %w", runID, err)
 	}
-	if started {
-		if err := e.dispatchReady(ctx, runID); err != nil {
-			return RunView{}, err
-		}
+	rv, err := e.GetRun(ctx, runID)
+	if err != nil {
+		return RunView{}, err
+	}
+	if rv.Status != RunRunning {
+		return rv, nil
+	}
+	if err := e.dispatchReady(ctx, rv); err != nil {
+		return RunView{}, err
 	}
 	return e.GetRun(ctx, runID)
 }

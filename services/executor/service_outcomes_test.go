@@ -34,8 +34,11 @@ func TestStartRunOutcomes(t *testing.T) {
 		wantSteps    map[string]string
 		wantSubjects []string
 	}{
-		{name: "run not pending", runStatus: RunRunning, steps: []stepRecord{read},
-			wantRun: RunRunning, wantSteps: map[string]string{"read": StepPending}},
+		{name: "run already running, ready step dispatched", runStatus: RunRunning, steps: []stepRecord{read},
+			wantRun: RunRunning, wantSteps: map[string]string{"read": StepRunning},
+			wantSubjects: []string{"lab.command.plate-reader-1"}},
+		{name: "run completed, nothing dispatched", runStatus: RunCompleted, steps: []stepRecord{read},
+			wantRun: RunCompleted, wantSteps: map[string]string{"read": StepPending}},
 		{name: "run not found", runID: "run-x", runStatus: RunPending, steps: []stepRecord{read},
 			wantErr: ErrRunNotFound, wantRun: RunPending, wantSteps: map[string]string{"read": StepPending}},
 		{name: "one ready step", runStatus: RunPending, steps: []stepRecord{read},
