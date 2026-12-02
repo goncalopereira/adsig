@@ -12,6 +12,13 @@ import (
 // steps of one run as they are now, and it tells you which to start. When and
 // how often you call it, and what you do with the answer, is up to you.
 
+type StepState struct {
+	Name      string
+	DeviceID  string
+	DependsOn []string
+	Status    string
+}
+
 // StartedStep is one step to start, with the command to send for it.
 type StartedStep struct {
 	Name    string
@@ -35,7 +42,7 @@ type Decision struct {
 // completed, and its device is not already running a step of this run. A
 // device does one thing at a time, so at most one step per device is
 // returned.
-func NextSteps(steps []StepView) []string {
+func NextSteps(steps []StepState) []string {
 	completed := map[string]bool{}
 	occupied := map[string]bool{}
 	for _, s := range steps {
@@ -72,14 +79,14 @@ func NextSteps(steps []StepView) []string {
 // A run finishes when no step is running and none can start. It is failed if any
 // step failed, and completed otherwise. A failed step leaves its dependents pending.
 // Each start carries the command to send for it, so the caller only has to write it.
-func Decide(runID string, steps []StepView) (Decision, error) {
-	names := NextSteps(steps)
+func Decide(runID string, steps []StepState) (Decision, error) {
 	devices := map[string]string{}
 	for _, s := range steps {
 		devices[s.Name] = s.DeviceID
 	}
 
 	var d Decision
+	names := NextSteps(steps)
 	for _, name := range names {
 		payload, err := json.Marshal(messages.JobCommand{
 			JobID:    runID + "-" + name, // stable, so a redispatch is the same job
@@ -107,7 +114,7 @@ func Decide(runID string, steps []StepView) (Decision, error) {
 	return d, nil
 }
 
-func anyRunning(steps []StepView) bool {
+func anyRunning(steps []StepState) bool {
 	for _, s := range steps {
 		if s.Status == StepRunning {
 			return true
@@ -116,7 +123,7 @@ func anyRunning(steps []StepView) bool {
 	return false
 }
 
-func anyFailed(steps []StepView) bool {
+func anyFailed(steps []StepState) bool {
 	for _, s := range steps {
 		if s.Status == StepFailed {
 			return true

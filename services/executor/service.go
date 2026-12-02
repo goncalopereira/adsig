@@ -129,6 +129,15 @@ func (e *Executor) ListRuns(ctx context.Context) ([]RunView, error) {
 	return runs, nil
 }
 
+// stepStates converts a run's API steps to the scheduler's input.
+func stepStates(rv RunView) []StepState {
+	states := make([]StepState, len(rv.Steps))
+	for i, s := range rv.Steps {
+		states[i] = StepState{Name: s.Name, DeviceID: s.DeviceID, DependsOn: s.DependsOn, Status: s.Status}
+	}
+	return states
+}
+
 // advance asks Decide what to do next for a running run, and carries it out.
 // A failure stops it partway; calling advance again finishes the work, since
 // starts only apply to steps that are still pending.
@@ -140,7 +149,7 @@ func (e *Executor) advance(ctx context.Context, runID string) error {
 	if rv.Status != RunRunning {
 		return nil
 	}
-	d, err := Decide(runID, rv.Steps)
+	d, err := Decide(runID, stepStates(rv))
 	if err != nil {
 		return err
 	}

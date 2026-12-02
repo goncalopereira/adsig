@@ -66,6 +66,7 @@ use mock and gotestsum
 too much time spent on adapter edge cases before starting executor for a best starting point but took too long
 
 API contract is given so can be used in backend services to prevent duplication into similar classes
+if we have StepView and scheduler uses equivalent StepState then Views was not authorised to be used
 
 TODO
 . **Your topology.** What goes between the executor and the drivers: the

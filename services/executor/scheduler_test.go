@@ -20,27 +20,27 @@ func startNames(d Decision) []string {
 func TestDecide(t *testing.T) {
 	cases := []struct {
 		name      string
-		steps     []StepView
+		steps     []StepState
 		wantStart []string
 		wantRun   string
 	}{
 		{
 			name:      "first step is ready",
-			steps:     []StepView{{Name: "read", DeviceID: "plate-reader-1", Status: StepPending}},
+			steps:     []StepState{{Name: "read", DeviceID: "plate-reader-1", Status: StepPending}},
 			wantStart: []string{"read"},
 		},
 		{
 			name:    "nothing ready and nothing running completes the run",
-			steps:   []StepView{{Name: "read", DeviceID: "plate-reader-1", Status: StepCompleted}},
+			steps:   []StepState{{Name: "read", DeviceID: "plate-reader-1", Status: StepCompleted}},
 			wantRun: RunCompleted,
 		},
 		{
 			name:  "running step keeps the run going",
-			steps: []StepView{{Name: "read", DeviceID: "plate-reader-1", Status: StepRunning}},
+			steps: []StepState{{Name: "read", DeviceID: "plate-reader-1", Status: StepRunning}},
 		},
 		{
 			name: "failed step blocks dependents and fails the run",
-			steps: []StepView{
+			steps: []StepState{
 				{Name: "prepare", DeviceID: "liquid-handler-1", Status: StepFailed},
 				{Name: "pipette", DeviceID: "liquid-handler-1", DependsOn: []string{"prepare"}, Status: StepPending},
 			},
@@ -48,7 +48,7 @@ func TestDecide(t *testing.T) {
 		},
 		{
 			name: "failed step does not stop an independent ready step",
-			steps: []StepView{
+			steps: []StepState{
 				{Name: "prepare", DeviceID: "liquid-handler-1", Status: StepFailed},
 				{Name: "read", DeviceID: "plate-reader-1", Status: StepPending},
 			},
@@ -56,7 +56,7 @@ func TestDecide(t *testing.T) {
 		},
 		{
 			name: "dependent starts once its dependency completes",
-			steps: []StepView{
+			steps: []StepState{
 				{Name: "prepare", DeviceID: "liquid-handler-1", Status: StepCompleted},
 				{Name: "pipette", DeviceID: "liquid-handler-1", DependsOn: []string{"prepare"}, Status: StepPending},
 			},
@@ -76,7 +76,7 @@ func TestDecide(t *testing.T) {
 }
 
 func TestDecideCarriesCommand(t *testing.T) {
-	steps := []StepView{{Name: "read", DeviceID: "plate-reader-1", Status: StepPending}}
+	steps := []StepState{{Name: "read", DeviceID: "plate-reader-1", Status: StepPending}}
 
 	d, err := Decide("run-1", steps)
 
