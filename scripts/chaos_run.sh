@@ -9,6 +9,7 @@
 #   ./scripts/chaos_run.sh D2 [device] [secs]        # disconnect a driver while its step runs
 #   ./scripts/chaos_run.sh S1 [secs]                 # storage down while the plate reader reads
 #   ./scripts/chaos_run.sh R [seed] [secs]           # random faults from chaos.sh
+#   ./scripts/chaos_run.sh all                       # every row above, for every device, one after another
 #
 # Every fault is applied by scripts/chaos.sh. This script only starts runs, waits
 # for the moment a fault needs, and reads the results back.
@@ -21,8 +22,42 @@ EXEC=${EXEC:-http://localhost:5002}
 TIMEOUT=${TIMEOUT:-300}
 CHAOS=./scripts/chaos.sh
 ROW=${1:-}
-[ -n "$ROW" ] || { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ -n "$ROW" ] || { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 shift
+
+# all: every row this wrapper can drive, for every device, one after another.
+# Slow by design: each row waits for its run to finish. Writes an index.
+if [ "$ROW" = "all" ]; then
+  ALL="results/ALL-$(date +%Y%m%d-%H%M%S)"
+  mkdir -p "$ALL"
+  {
+    echo "| row | status | evidence |"
+    echo "| --- | --- | --- |"
+  } > "$ALL/index.md"
+  while read -r spec; do
+    [ -n "$spec" ] || continue
+    first=${spec%% *}
+    "$HERE/chaos_run.sh" $spec 2>&1 | tee -a "$ALL/run.log"
+    dir=$(ls -td "results/$first-"* 2>/dev/null | head -1)
+    st=$(sed -n 's/^status: *//p' "$dir/summary.txt" 2>/dev/null)
+    echo "| $spec | ${st:-no summary} | $dir |" >> "$ALL/index.md"
+  done <<'MATRIX'
+E1
+E4
+E6
+D1 liquid-handler-1
+D1 incubator-1
+D1 plate-reader-1
+D2 liquid-handler-1
+D2 incubator-1
+D2 plate-reader-1
+S1
+R 7
+R 11
+MATRIX
+  cat "$ALL/index.md"
+  exit 0
+fi
 
 STAMP=$(date +%Y%m%d-%H%M%S)
 OUT="results/$ROW-$STAMP"
