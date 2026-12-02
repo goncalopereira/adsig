@@ -12,3 +12,4 @@ write happy path test to driver/instrument
 >show me serve logic for loop
 >write adapter serve red unit test single comamnd
 >can we write commandhandler as a validator and pas handlecommand directly on serveWith? show
+>show adapter happy path test same as instrument

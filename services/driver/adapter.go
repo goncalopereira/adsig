@@ -107,6 +107,25 @@ type JobResult struct {
 	DataRef   string `json:"data_ref,omitempty"`
 }
 
+func reconcile(in Instrument, jobID string, out instrument.Outcome) error {
+	want := instrument.OutcomeCompleted
+	if out.Error != "" {
+		want = instrument.OutcomeFailed
+	}
+	st := in.Status()
+	for i := len(st.Executions) - 1; i >= 0; i-- {
+		e := st.Executions[i]
+		if e.JobID != jobID {
+			continue
+		}
+		if e.Outcome != want {
+			return fmt.Errorf("job %s: instrument says %s, outcome was %s", jobID, e.Outcome, want)
+		}
+		return nil
+	}
+	return fmt.Errorf("job %s: no ledger entry after run", jobID)
+}
+
 // handleCommand runs one job on the instrument and publishes its result.
 // It refuses to start if the instrument is busy.
 func handleCommand(ctx context.Context, in Instrument, pub Publisher, store Store, cmd JobCommand) error {
@@ -117,6 +136,9 @@ func handleCommand(ctx context.Context, in Instrument, pub Publisher, store Stor
 	job := instrument.Job{JobID: cmd.JobID, RunID: cmd.RunID, StepName: cmd.StepName}
 	out, err := in.Run(ctx, job)
 	if err != nil {
+		return err
+	}
+	if err := reconcile(in, cmd.JobID, out); err != nil {
 		return err
 	}
 
