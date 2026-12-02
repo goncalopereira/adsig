@@ -63,6 +63,8 @@ chaos tool is useful to raise visibility and importance of failure and resilianc
 
 use mock and gotestsum
 
+too much time spent on adapter edge cases before starting executor for a best starting point but took too long
+
 TODO
 . **Your topology.** What goes between the executor and the drivers: the
    subjects, and any streams and consumers. Who sends what, who acknowledges

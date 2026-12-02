@@ -9,8 +9,8 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/lib/pq"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/automata-tech/distributed-systems-interview/services/common/storage"
 )
@@ -30,19 +30,33 @@ var ErrNotImplemented = errors.New("not implemented")
 //
 // The drivers' side is services/driver/adapter.go.
 type Executor struct {
-	db      *sql.DB
 	nc      *nats.Conn
 	storage *storage.Storage
+	repo    stepRepo
+	pub     commandPublisher
 }
 
 func NewExecutor(db *sql.DB, nc *nats.Conn, st *storage.Storage) *Executor {
-	return &Executor{db: db, nc: nc, storage: st}
+	return &Executor{nc: nc, storage: st, repo: pgRepo{db: db}}
 }
 
-// Start is called once, when the executor process starts.
+// Start is called once, when the executor process starts. It creates the
+// streams the drivers talk over.
 func (e *Executor) Start(ctx context.Context) error {
-	// TODO
-	log.Printf("executor: started, but nothing talks to the drivers yet")
+	js, err := jetstream.New(e.nc)
+	if err != nil {
+		return fmt.Errorf("jetstream: %w", err)
+	}
+	for _, cfg := range []jetstream.StreamConfig{
+		{Name: commandStreamName, Subjects: []string{commandSubject + ">"}, Retention: jetstream.WorkQueuePolicy},
+		{Name: resultStreamName, Subjects: []string{"lab.result.>"}},
+	} {
+		if _, err := js.CreateOrUpdateStream(ctx, cfg); err != nil {
+			return fmt.Errorf("stream %s: %w", cfg.Name, err)
+		}
+	}
+	e.pub = jsCommandPublisher{js: js}
+	log.Printf("executor: started, streams ready, but nothing consumes results yet")
 	return nil
 }
 
@@ -51,39 +65,24 @@ func (e *Executor) Close() {}
 
 func (e *Executor) CreateRun(ctx context.Context, workflowName string, steps []StepTemplate) (RunView, error) {
 	runID := "run-" + randomHex(6)
-	tx, err := e.db.BeginTx(ctx, nil)
-	if err != nil {
-		return RunView{}, fmt.Errorf("begin: %w", err)
-	}
-	defer tx.Rollback()
-
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO runs (id, workflow_name) VALUES ($1, $2)`, runID, workflowName); err != nil {
-		return RunView{}, fmt.Errorf("insert run: %w", err)
-	}
-	for position, st := range steps {
-		// A nil slice would be stored as NULL, not as an empty array.
-		deps := append([]string{}, st.DependsOn...)
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO steps (run_id, name, position, device_id, depends_on) VALUES ($1, $2, $3, $4, $5)`,
-			runID, st.Name, position, st.DeviceID, pq.Array(deps)); err != nil {
-			return RunView{}, fmt.Errorf("insert step %s: %w", st.Name, err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return RunView{}, fmt.Errorf("commit: %w", err)
+	if err := e.repo.InsertRun(ctx, runID, workflowName, steps); err != nil {
+		return RunView{}, err
 	}
 	return e.GetRun(ctx, runID)
 }
 
+// StartRun moves a pending run to running and dispatches the steps that can start.
+// A run that is not pending is returned as it is.
 func (e *Executor) StartRun(ctx context.Context, runID string) (RunView, error) {
-	if _, err := e.db.ExecContext(ctx,
-		`UPDATE runs SET status = $1, started_at = now() WHERE id = $2 AND status = $3`,
-		RunRunning, runID, RunPending); err != nil {
+	started, err := e.repo.SetRunStatus(ctx, runID, RunPending, RunRunning)
+	if err != nil {
 		return RunView{}, fmt.Errorf("start run %s: %w", runID, err)
 	}
-	// TODO: get the run going.
-	log.Printf("executor: run %s started, but nothing happens yet", runID)
+	if started {
+		if err := e.dispatchReady(ctx, runID); err != nil {
+			return RunView{}, err
+		}
+	}
 	return e.GetRun(ctx, runID)
 }
 
@@ -93,60 +92,25 @@ func (e *Executor) CancelRun(ctx context.Context, runID string) (RunView, error)
 }
 
 func (e *Executor) GetRun(ctx context.Context, runID string) (RunView, error) {
-	var rv RunView
-	err := e.db.QueryRowContext(ctx,
-		`SELECT id, workflow_name, status, created_at, started_at, finished_at FROM runs WHERE id = $1`,
-		runID).Scan(&rv.ID, &rv.WorkflowName, &rv.Status, &rv.CreatedAt, &rv.StartedAt, &rv.FinishedAt)
-	if errors.Is(err, sql.ErrNoRows) {
+	run, found, err := e.repo.FindRun(ctx, runID)
+	if err != nil {
+		return RunView{}, err
+	}
+	if !found {
 		return RunView{}, ErrRunNotFound
 	}
+	steps, err := e.repo.ListSteps(ctx, runID)
 	if err != nil {
-		return RunView{}, fmt.Errorf("get run %s: %w", runID, err)
+		return RunView{}, err
 	}
-
-	rows, err := e.db.QueryContext(ctx,
-		`SELECT name, device_id, depends_on, status, started_at, finished_at, error, data_ref
-		   FROM steps WHERE run_id = $1 ORDER BY position`, runID)
-	if err != nil {
-		return RunView{}, fmt.Errorf("list steps of %s: %w", runID, err)
-	}
-	defer rows.Close()
-	rv.Steps = []StepView{}
-	for rows.Next() {
-		var sv StepView
-		var deps pq.StringArray
-		if err := rows.Scan(&sv.Name, &sv.DeviceID, &deps, &sv.Status,
-			&sv.StartedAt, &sv.FinishedAt, &sv.Error, &sv.DataRef); err != nil {
-			return RunView{}, fmt.Errorf("scan step of %s: %w", runID, err)
-		}
-		sv.DependsOn = []string(deps)
-		rv.Steps = append(rv.Steps, sv)
-	}
-	if err := rows.Err(); err != nil {
-		return RunView{}, fmt.Errorf("list steps of %s: %w", runID, err)
-	}
-	return rv, nil
+	return runView(run, steps), nil
 }
 
 func (e *Executor) ListRuns(ctx context.Context) ([]RunView, error) {
-	rows, err := e.db.QueryContext(ctx, `SELECT id FROM runs ORDER BY created_at DESC`)
+	ids, err := e.repo.ListRunIDs(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list runs: %w", err)
+		return nil, err
 	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("scan run id: %w", err)
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list runs: %w", err)
-	}
-
 	runs := []RunView{}
 	for _, id := range ids {
 		rv, err := e.GetRun(ctx, id)
@@ -156,6 +120,31 @@ func (e *Executor) ListRuns(ctx context.Context) ([]RunView, error) {
 		runs = append(runs, rv)
 	}
 	return runs, nil
+}
+
+func runView(run runRecord, steps []stepRecord) RunView {
+	rv := RunView{
+		ID:           run.ID,
+		WorkflowName: run.WorkflowName,
+		Status:       run.Status,
+		CreatedAt:    run.CreatedAt,
+		StartedAt:    run.StartedAt,
+		FinishedAt:   run.FinishedAt,
+		Steps:        []StepView{},
+	}
+	for _, s := range steps {
+		rv.Steps = append(rv.Steps, StepView{
+			Name:       s.Name,
+			DeviceID:   s.DeviceID,
+			DependsOn:  s.DependsOn,
+			Status:     s.Status,
+			StartedAt:  s.StartedAt,
+			FinishedAt: s.FinishedAt,
+			Error:      s.Error,
+			DataRef:    s.DataRef,
+		})
+	}
+	return rv
 }
 
 func randomHex(n int) string {
