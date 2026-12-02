@@ -68,6 +68,9 @@ too much time spent on adapter edge cases before starting executor for a best st
 API contract is given so can be used in backend services to prevent duplication into similar classes
 if we have StepView and scheduler uses equivalent StepState then Views was not authorised to be used
 
+instrument has no cancel so either cancel before picked up or ignore to prevent scenarios, 
+or only cancel on retriable ones
+
 TODO
 . **Your topology.** What goes between the executor and the drivers: the
    subjects, and any streams and consumers. Who sends what, who acknowledges

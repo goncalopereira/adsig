@@ -93,9 +93,22 @@ func (e *Executor) StartRun(ctx context.Context, runID string) (RunView, error) 
 	return e.GetRun(ctx, runID)
 }
 
+// CancelRun cancels a pending or running run. Its pending and running steps are
+// cancelled too. Nothing is sent to the drivers: an instrument cannot be stopped
+// once it has started, so its work finishes and its result is ignored. A finished
+// run is returned unchanged.
 func (e *Executor) CancelRun(ctx context.Context, runID string) (RunView, error) {
-	// TODO
-	return RunView{}, fmt.Errorf("cancel: %w", ErrNotImplemented)
+	rv, err := e.GetRun(ctx, runID)
+	if err != nil {
+		return RunView{}, err
+	}
+	if rv.Status != RunPending && rv.Status != RunRunning {
+		return rv, nil
+	}
+	if _, err := e.repo.CancelRun(ctx, runID); err != nil {
+		return RunView{}, fmt.Errorf("cancel run %s: %w", runID, err)
+	}
+	return e.GetRun(ctx, runID)
 }
 
 func (e *Executor) GetRun(ctx context.Context, runID string) (RunView, error) {
