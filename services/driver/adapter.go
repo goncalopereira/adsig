@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -50,7 +51,16 @@ var (
 )
 
 func serveWith(ctx context.Context, subs subscriber, subject string, in Instrument, pub Publisher, store Store) error {
-	sub, err := subs.Subscribe(subject, commandHandler(ctx, in, pub, store))
+	sub, err := subs.Subscribe(subject, func(m *nats.Msg) {
+		cmd, err := validateCommand(m.Data)
+		if err != nil {
+			log.Printf("driver %s: dropping command: %v", in.DeviceID(), err)
+			return
+		}
+		if err := handleCommand(ctx, in, pub, store, cmd); err != nil {
+			log.Printf("driver %s: job %s: %v", in.DeviceID(), cmd.JobID, err)
+		}
+	})
 	if err != nil {
 		return err
 	}
@@ -59,17 +69,24 @@ func serveWith(ctx context.Context, subs subscriber, subject string, in Instrume
 	return ctx.Err()
 }
 
-func commandHandler(ctx context.Context, in Instrument, pub Publisher, store Store) nats.MsgHandler {
-	return func(m *nats.Msg) {
-		var cmd JobCommand
-		if err := json.Unmarshal(m.Data, &cmd); err != nil {
-			log.Printf("driver %s: dropping unreadable command: %v", in.DeviceID(), err)
-			return
-		}
-		if err := handleCommand(ctx, in, pub, store, cmd); err != nil {
-			log.Printf("driver %s: job %s: %v", in.DeviceID(), cmd.JobID, err)
-		}
+func validateCommand(data []byte) (JobCommand, error) {
+	var cmd JobCommand
+	if err := json.Unmarshal(data, &cmd); err != nil {
+		return JobCommand{}, fmt.Errorf("unreadable command: %w", err)
 	}
+	if cmd.JobID == "" {
+		return JobCommand{}, errors.New("missing job_id")
+	}
+	if cmd.RunID == "" {
+		return JobCommand{}, errors.New("missing run_id")
+	}
+	if cmd.StepName == "" {
+		return JobCommand{}, errors.New("missing step_name")
+	}
+	if cmd.Device == "" {
+		return JobCommand{}, errors.New("missing device")
+	}
+	return cmd, nil
 }
 
 type JobCommand struct {

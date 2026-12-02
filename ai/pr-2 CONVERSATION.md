@@ -11,3 +11,4 @@ write happy path test to driver/instrument
 >use store mock on adapter test
 >show me serve logic for loop
 >write adapter serve red unit test single comamnd
+>can we write commandhandler as a validator and pas handlecommand directly on serveWith? show
