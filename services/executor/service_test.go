@@ -14,8 +14,11 @@ import (
 // fakeRepo keeps one run in memory. It only stores and returns rows; the
 // conditional updates mirror the SQL, which decides nothing itself.
 type fakeRepo struct {
-	run   runRecord
-	steps []stepRecord
+	run       runRecord
+	steps     []stepRecord
+	runErr    error // SetRunStatus fails
+	stepErr   error // SetStepStatus to running fails
+	revertErr error // SetStepStatus to pending fails
 }
 
 func (f *fakeRepo) InsertRun(ctx context.Context, runID, workflowName string, steps []StepTemplate) error {
@@ -38,6 +41,9 @@ func (f *fakeRepo) ListRunIDs(ctx context.Context) ([]string, error) {
 }
 
 func (f *fakeRepo) SetRunStatus(ctx context.Context, runID, from, to string) (bool, error) {
+	if f.runErr != nil {
+		return false, f.runErr
+	}
 	if runID != f.run.ID || f.run.Status != from {
 		return false, nil
 	}
@@ -46,6 +52,12 @@ func (f *fakeRepo) SetRunStatus(ctx context.Context, runID, from, to string) (bo
 }
 
 func (f *fakeRepo) SetStepStatus(ctx context.Context, runID, stepName, from, to string) (bool, error) {
+	if to == StepRunning && f.stepErr != nil {
+		return false, f.stepErr
+	}
+	if to == StepPending && f.revertErr != nil {
+		return false, f.revertErr
+	}
 	for i := range f.steps {
 		s := &f.steps[i]
 		if s.Name == stepName && s.Status == from {
