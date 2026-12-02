@@ -42,7 +42,7 @@ func (e *Executor) dispatch(ctx context.Context, runID, stepName, device string)
 	if !marked {
 		return nil
 	}
-	data, err := json.Marshal(JobCommand{
+	data, err := json.Marshal(messages.JobCommand{
 		JobID:    runID + "-" + stepName, // stable, so a redispatch is the same job
 		RunID:    runID,
 		StepName: stepName,

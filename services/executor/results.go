@@ -23,7 +23,7 @@ func stepOutcome(driverStatus string) (status string, ok bool) {
 // handleResult applies one driver result. Unreadable results and unknown statuses
 // are dropped, since redelivering them would never help.
 func (e *Executor) handleResult(ctx context.Context, data []byte) error {
-	var res JobResult
+	var res messages.JobResult
 	if err := json.Unmarshal(data, &res); err != nil {
 		log.Printf("executor: dropping unreadable result: %v", err)
 		return nil

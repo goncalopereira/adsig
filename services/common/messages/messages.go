@@ -2,6 +2,8 @@
 // stream names, the subjects, and the JSON they exchange.
 package messages
 
+import "fmt"
+
 const (
 	CommandStream = "LAB_COMMANDS"
 	ResultStream  = "LAB_RESULTS"
@@ -47,4 +49,9 @@ type JobResult struct {
 	Error     string `json:"error,omitempty"`
 	Retryable bool   `json:"retryable,omitempty"`
 	DataRef   string `json:"data_ref,omitempty"`
+}
+
+// DataKey is where a job's measurement is stored. The executor and checks rely on this layout.
+func DataKey(cmd JobCommand) string {
+	return fmt.Sprintf("runs/%s/steps/%s/%s", cmd.RunID, cmd.StepName, cmd.JobID)
 }

@@ -4,8 +4,8 @@ import (
 	"os"
 	"testing"
 
+	commonMocks "github.com/automata-tech/distributed-systems-interview/services/common/mocks"
 	"github.com/automata-tech/distributed-systems-interview/services/driver/instrument"
-	driverMocks "github.com/automata-tech/distributed-systems-interview/services/driver/mocks"
 	"github.com/stretchr/testify/require"
 )
 
@@ -17,7 +17,7 @@ func TestExecutorCommandRunsOnAdapter(t *testing.T) {
 	job := instrument.Job{JobID: "run-1-read", RunID: "run-1", StepName: "read"}
 	in := newPlateReader(t, job)
 	pub, store := newResults(t)
-	d := driverMocks.NewDelivery("lab.command.plate-reader-1", fixture)
+	d := commonMocks.NewDelivery("lab.command.plate-reader-1", fixture)
 
 	runDeliveries(t, in, pub, store, d)
 

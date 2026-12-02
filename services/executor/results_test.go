@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/automata-tech/distributed-systems-interview/services/common/messages"
-	driverMocks "github.com/automata-tech/distributed-systems-interview/services/driver/mocks"
+	commonMocks "github.com/automata-tech/distributed-systems-interview/services/common/mocks"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -108,7 +108,7 @@ func TestResultOutcomes(t *testing.T) {
 				steps:     tc.steps,
 				resultErr: tc.resultErr,
 			}
-			pub := driverMocks.NewJetStream()
+			pub := commonMocks.NewJetStream()
 			pub.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 			ex := &Executor{repo: repo, pub: pub}
 

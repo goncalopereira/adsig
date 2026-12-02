@@ -4,6 +4,8 @@ use mocks available, including adapter
 >create db mock and happy path
 >show executor outcome test similar to adapter suite
 >why is basic acceptance still failing
-
 ❯ ./scripts/acceptance.sh "Triple Assay"
 run: run-1613edfbf86b
+>Move the driver mocks the executor uses into a shared test package. This is the one real boundary breach.
+Move the driver's JetStream setup from adapter.go to nats.go.
+Move required to common, and dataKey to messages.

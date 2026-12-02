@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	driverMocks "github.com/automata-tech/distributed-systems-interview/services/driver/mocks"
+	commonMocks "github.com/automata-tech/distributed-systems-interview/services/common/mocks"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -96,7 +96,7 @@ func TestStartRunDispatchesSingleCommand(t *testing.T) {
 			{Name: "read", DeviceID: "plate-reader-1", DependsOn: []string{}, Status: StepPending},
 		},
 	}
-	pub := driverMocks.NewJetStream()
+	pub := commonMocks.NewJetStream()
 	pub.On("Publish", mock.Anything, "lab.command.plate-reader-1", mock.Anything).Return(nil).Once()
 	ex := &Executor{repo: repo, pub: pub}
 

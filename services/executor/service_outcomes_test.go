@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	driverMocks "github.com/automata-tech/distributed-systems-interview/services/driver/mocks"
+	commonMocks "github.com/automata-tech/distributed-systems-interview/services/common/mocks"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -76,7 +76,7 @@ func TestStartRunOutcomes(t *testing.T) {
 				run: runRecord{ID: "run-1", Status: tc.runStatus}, steps: tc.steps,
 				runErr: tc.runErr, stepErr: tc.stepErr, revertErr: tc.revertErr,
 			}
-			pub := driverMocks.NewJetStream()
+			pub := commonMocks.NewJetStream()
 			pub.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(tc.publishErr).Maybe()
 			ex := &Executor{repo: repo, pub: pub}
 

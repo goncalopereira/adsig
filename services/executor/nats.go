@@ -9,12 +9,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/automata-tech/distributed-systems-interview/services/common/bus"
 	"github.com/automata-tech/distributed-systems-interview/services/common/messages"
-)
-
-type (
-	JobCommand = messages.JobCommand
-	JobResult  = messages.JobResult
 )
 
 const resultConsumer = "executor-results"
@@ -39,7 +35,7 @@ func connectStreams(ctx context.Context, nc *nats.Conn) (jetstream.JetStream, er
 // subscribeResults consumes results durably. A result is acked only when handle
 // returns nil; otherwise it is redelivered.
 func subscribeResults(ctx context.Context, js jetstream.JetStream, handle func(context.Context, []byte) error) (func(), error) {
-	cons, err := js.CreateOrUpdateConsumer(ctx, messages.ResultStream, jetstream.ConsumerConfig{
+	cons, err := bus.NewConsumer(ctx, js, messages.ResultStream, jetstream.ConsumerConfig{
 		Durable:    resultConsumer,
 		AckPolicy:  jetstream.AckExplicitPolicy,
 		AckWait:    5 * time.Minute,
@@ -48,7 +44,7 @@ func subscribeResults(ctx context.Context, js jetstream.JetStream, handle func(c
 	if err != nil {
 		return nil, fmt.Errorf("result consumer: %w", err)
 	}
-	cc, err := cons.Consume(func(m jetstream.Msg) {
+	return cons.Consume(func(m bus.Message) {
 		if err := handle(ctx, m.Data()); err != nil {
 			log.Printf("executor: result not applied, will be redelivered: %v", err)
 			return
@@ -57,8 +53,4 @@ func subscribeResults(ctx context.Context, js jetstream.JetStream, handle func(c
 			log.Printf("executor: ack result: %v", err)
 		}
 	})
-	if err != nil {
-		return nil, fmt.Errorf("consume results: %w", err)
-	}
-	return cc.Stop, nil
 }

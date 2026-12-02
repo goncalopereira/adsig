@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/automata-tech/distributed-systems-interview/services/common/config"
 	"log"
 	"os"
 	"os/signal"
@@ -17,14 +18,6 @@ import (
 	"github.com/automata-tech/distributed-systems-interview/services/common/storage"
 	"github.com/automata-tech/distributed-systems-interview/services/driver/instrument"
 )
-
-func required(name string) string {
-	v := os.Getenv(name)
-	if v == "" {
-		log.Fatalf("%s environment variable is required", name)
-	}
-	return v
-}
 
 func duration(name, def string) time.Duration {
 	raw := os.Getenv(name)
@@ -65,9 +58,9 @@ func flag(name string, def bool) bool {
 }
 
 func main() {
-	deviceID := required("WORKER_ID")
-	natsURL := required("NATS_URL")
-	st, err := storage.New(required("S3_ENDPOINT"), required("S3_BUCKET"))
+	deviceID := config.Required("WORKER_ID")
+	natsURL := config.Required("NATS_URL")
+	st, err := storage.New(config.Required("S3_ENDPOINT"), config.Required("S3_BUCKET"))
 	if err != nil {
 		log.Fatalf("object storage: %v", err)
 	}

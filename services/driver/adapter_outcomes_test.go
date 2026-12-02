@@ -4,12 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/automata-tech/distributed-systems-interview/services/common/messages"
 	"testing"
 	"time"
 
+	commonMocks "github.com/automata-tech/distributed-systems-interview/services/common/mocks"
 	"github.com/automata-tech/distributed-systems-interview/services/driver/instrument"
 	"github.com/automata-tech/distributed-systems-interview/services/driver/instrument/mocks"
-	driverMocks "github.com/automata-tech/distributed-systems-interview/services/driver/mocks"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -21,7 +22,7 @@ func TestDeliveryOutcomes(t *testing.T) {
 	failed := instrument.Outcome{JobID: job.JobID, Error: "instrument error during read", Retryable: true}
 	idleCompleted := []mocks.State{mocks.StateIdle, mocks.StateCompleted}
 	busy := fmt.Errorf("%w: plate-reader-1 is busy with job-1", instrument.ErrBusy)
-	key := dataKey(JobCommand{JobID: job.JobID, RunID: job.RunID, StepName: job.StepName})
+	key := messages.DataKey(messages.JobCommand{JobID: job.JobID, RunID: job.RunID, StepName: job.StepName})
 	stored := map[string][]byte{key: mocks.PlateData}
 	corrupt := map[string][]byte{key: []byte("corrupted")}
 
@@ -76,14 +77,14 @@ func TestDeliveryOutcomes(t *testing.T) {
 			if tc.run != nil {
 				in.ExpectRun(job, *tc.run, tc.runErr)
 			}
-			pub := driverMocks.NewJetStream()
+			pub := commonMocks.NewJetStream()
 			pub.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(tc.publishErr).Maybe()
-			store := driverMocks.NewStore("lab-data")
+			store := commonMocks.NewStore("lab-data")
 			for k, v := range tc.objects {
 				store.Objects[k] = v
 			}
 			store.On("Put", mock.Anything, mock.Anything, mock.Anything).Return("", tc.putErr).Maybe()
-			d := driverMocks.NewDelivery("lab.command.plate-reader-1", tc.data)
+			d := commonMocks.NewDelivery("lab.command.plate-reader-1", tc.data)
 
 			runDeliveries(t, in, pub, store, d)
 

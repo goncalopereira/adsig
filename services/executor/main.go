@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/automata-tech/distributed-systems-interview/services/common/config"
 	"log"
 	"net/http"
 	"os"
@@ -17,19 +18,11 @@ import (
 	"github.com/automata-tech/distributed-systems-interview/services/common/storage"
 )
 
-func required(name string) string {
-	v := os.Getenv(name)
-	if v == "" {
-		log.Fatalf("%s environment variable is required", name)
-	}
-	return v
-}
-
 func main() {
-	databaseURL := required("DATABASE_URL")
-	natsURL := required("NATS_URL")
-	s3Endpoint := required("S3_ENDPOINT")
-	s3Bucket := required("S3_BUCKET")
+	databaseURL := config.Required("DATABASE_URL")
+	natsURL := config.Required("NATS_URL")
+	s3Endpoint := config.Required("S3_ENDPOINT")
+	s3Bucket := config.Required("S3_BUCKET")
 	workflowsPath := os.Getenv("WORKFLOWS_FILE")
 	if workflowsPath == "" {
 		workflowsPath = "/app/config/workflows.yaml"

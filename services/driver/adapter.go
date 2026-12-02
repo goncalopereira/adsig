@@ -8,14 +8,17 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/automata-tech/distributed-systems-interview/services/common/bus"
+	"github.com/automata-tech/distributed-systems-interview/services/common/messages"
 	"github.com/automata-tech/distributed-systems-interview/services/common/storage"
 	"github.com/automata-tech/distributed-systems-interview/services/driver/instrument"
 )
+
+const busyRetryDelay = 10 * time.Second
 
 var errDataLost = errors.New("completed job's data is missing or does not match the ledger")
 
@@ -27,15 +30,11 @@ var errDataLost = errors.New("completed job's data is missing or does not match 
 //
 // The instrument is in instrument/instrument.go. Read it, but do not change it.
 func Serve(ctx context.Context, inst *instrument.Instrument, nc *nats.Conn, st *storage.Storage) error {
-	js, err := jetstream.New(nc)
+	cons, pub, err := connectCommands(ctx, nc, inst.DeviceID())
 	if err != nil {
 		return err
 	}
-	cons, err := js.CreateOrUpdateConsumer(ctx, commandStream, commandConsumerConfig(inst.DeviceID()))
-	if err != nil {
-		return err
-	}
-	return serveWith(ctx, jsConsumer{cons: cons}, inst, bus.JetStreamPublisher{JS: js}, st)
+	return serveWith(ctx, cons, inst, pub, st)
 }
 
 // Instrument is the part of the instrument the driver uses. The real
@@ -48,9 +47,7 @@ type Instrument interface {
 }
 
 // Publisher sends a result to a subject.
-type Publisher interface {
-	Publish(ctx context.Context, subject string, data []byte) error
-}
+type Publisher = bus.Publisher
 
 // Store keeps measurement data and returns its ref.
 type Store interface {
@@ -112,10 +109,10 @@ func settle(d Delivery, err error) {
 	}
 }
 
-func validateCommand(data []byte) (JobCommand, error) {
-	var cmd JobCommand
+func validateCommand(data []byte) (messages.JobCommand, error) {
+	var cmd messages.JobCommand
 	if err := json.Unmarshal(data, &cmd); err != nil {
-		return JobCommand{}, fmt.Errorf("unreadable command: %w", err)
+		return messages.JobCommand{}, fmt.Errorf("unreadable command: %w", err)
 	}
 	required := []struct{ name, value string }{
 		{"job_id", cmd.JobID},
@@ -125,7 +122,7 @@ func validateCommand(data []byte) (JobCommand, error) {
 	}
 	for _, f := range required {
 		if f.value == "" {
-			return JobCommand{}, fmt.Errorf("missing %s", f.name)
+			return messages.JobCommand{}, fmt.Errorf("missing %s", f.name)
 		}
 	}
 	return cmd, nil
@@ -133,7 +130,7 @@ func validateCommand(data []byte) (JobCommand, error) {
 
 // handleCommand admits one command: refuses it while the instrument is busy,
 // replays it from the ledger if the job already has an execution, and runs it otherwise.
-func handleCommand(ctx context.Context, in Instrument, pub Publisher, store Store, cmd JobCommand) error {
+func handleCommand(ctx context.Context, in Instrument, pub Publisher, store Store, cmd messages.JobCommand) error {
 	st := in.Status()
 	if st.Busy {
 		return fmt.Errorf("%w: %s is busy with %s", instrument.ErrBusy, in.DeviceID(), st.CurrentJobID)
@@ -146,7 +143,7 @@ func handleCommand(ctx context.Context, in Instrument, pub Publisher, store Stor
 
 // runFresh runs the job, confirms the ledger recorded the outcome Run reported,
 // stores any data, and publishes the result.
-func runFresh(ctx context.Context, in Instrument, pub Publisher, store Store, cmd JobCommand) error {
+func runFresh(ctx context.Context, in Instrument, pub Publisher, store Store, cmd messages.JobCommand) error {
 	out, err := in.Run(ctx, jobOf(cmd))
 	if err != nil {
 		return err
@@ -160,7 +157,7 @@ func runFresh(ctx context.Context, in Instrument, pub Publisher, store Store, cm
 	}
 	var dataRef string
 	if exec.Outcome == instrument.OutcomeCompleted && len(out.Data) > 0 {
-		if dataRef, err = store.Put(ctx, dataKey(cmd), out.Data); err != nil {
+		if dataRef, err = store.Put(ctx, messages.DataKey(cmd), out.Data); err != nil {
 			return err
 		}
 	}
@@ -168,7 +165,7 @@ func runFresh(ctx context.Context, in Instrument, pub Publisher, store Store, cm
 }
 
 // replay publishes what the ledger already holds for a job, without running it again.
-func replay(ctx context.Context, in Instrument, pub Publisher, store Store, cmd JobCommand, prior instrument.Execution) error {
+func replay(ctx context.Context, in Instrument, pub Publisher, store Store, cmd messages.JobCommand, prior instrument.Execution) error {
 	if prior.Outcome != instrument.OutcomeCompleted || prior.DataSHA256 == nil {
 		return publishOutcome(ctx, in, pub, cmd, prior, "")
 	}
@@ -176,7 +173,7 @@ func replay(ctx context.Context, in Instrument, pub Publisher, store Store, cmd 
 	switch {
 	case errors.Is(err, errDataLost):
 		res := baseResult(in, cmd)
-		res.Status = statusDataLost
+		res.Status = messages.StatusDataLost
 		res.Error = err.Error()
 		return publishResult(ctx, pub, res)
 	case err != nil:
@@ -186,8 +183,8 @@ func replay(ctx context.Context, in Instrument, pub Publisher, store Store, cmd 
 }
 
 // recoverData finds a completed job's stored data and checks it against the ledger digest.
-func recoverData(ctx context.Context, store Store, cmd JobCommand, wantSHA string) (string, error) {
-	key := dataKey(cmd)
+func recoverData(ctx context.Context, store Store, cmd messages.JobCommand, wantSHA string) (string, error) {
+	key := messages.DataKey(cmd)
 	ok, err := store.Exists(ctx, key)
 	if err != nil {
 		return "", err
@@ -206,7 +203,7 @@ func recoverData(ctx context.Context, store Store, cmd JobCommand, wantSHA strin
 	return store.Ref(key), nil
 }
 
-func jobOf(cmd JobCommand) instrument.Job {
+func jobOf(cmd messages.JobCommand) instrument.Job {
 	return instrument.Job{JobID: cmd.JobID, RunID: cmd.RunID, StepName: cmd.StepName}
 }
 
@@ -236,18 +233,18 @@ func latestExecution(st instrument.Status, jobID string) (instrument.Execution, 
 }
 
 // publishOutcome is the only place a ledger execution becomes a published result.
-func publishOutcome(ctx context.Context, in Instrument, pub Publisher, cmd JobCommand, exec instrument.Execution, dataRef string) error {
+func publishOutcome(ctx context.Context, in Instrument, pub Publisher, cmd messages.JobCommand, exec instrument.Execution, dataRef string) error {
 	res := baseResult(in, cmd)
 	res.DataRef = dataRef
 	switch exec.Outcome {
 	case instrument.OutcomeCompleted:
-		res.Status = statusCompleted
+		res.Status = messages.StatusCompleted
 	case instrument.OutcomeFailed:
-		res.Status = statusFailed
+		res.Status = messages.StatusFailed
 		res.Error = exec.Error
 		res.Retryable = in.FailuresRetryable()
 	case instrument.OutcomeHung:
-		res.Status = statusHung
+		res.Status = messages.StatusHung
 		res.Error = exec.Error
 	default:
 		return fmt.Errorf("job %s: previous execution ended %s", cmd.JobID, exec.Outcome)
@@ -255,8 +252,8 @@ func publishOutcome(ctx context.Context, in Instrument, pub Publisher, cmd JobCo
 	return publishResult(ctx, pub, res)
 }
 
-func baseResult(in Instrument, cmd JobCommand) JobResult {
-	return JobResult{
+func baseResult(in Instrument, cmd messages.JobCommand) messages.JobResult {
+	return messages.JobResult{
 		JobID:    cmd.JobID,
 		RunID:    cmd.RunID,
 		StepName: cmd.StepName,
@@ -264,10 +261,10 @@ func baseResult(in Instrument, cmd JobCommand) JobResult {
 	}
 }
 
-func publishResult(ctx context.Context, pub Publisher, res JobResult) error {
+func publishResult(ctx context.Context, pub Publisher, res messages.JobResult) error {
 	data, err := json.Marshal(res)
 	if err != nil {
 		return err
 	}
-	return pub.Publish(ctx, resultSubject(res.Device), data)
+	return pub.Publish(ctx, messages.ResultSubject(res.Device), data)
 }

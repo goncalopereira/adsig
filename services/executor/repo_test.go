@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
-	driverMocks "github.com/automata-tech/distributed-systems-interview/services/driver/mocks"
+	commonMocks "github.com/automata-tech/distributed-systems-interview/services/common/mocks"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -46,7 +46,7 @@ func TestStartRunHappyPathThroughDB(t *testing.T) {
 	// The response: read the run again.
 	expectGetRun(dbMock, RunRunning, StepRunning)
 
-	pub := driverMocks.NewJetStream()
+	pub := commonMocks.NewJetStream()
 	pub.On("Publish", mock.Anything, "lab.command.plate-reader-1", mock.Anything).Return(nil).Once()
 	ex := &Executor{repo: pgRepo{db: db}, pub: pub}
 
