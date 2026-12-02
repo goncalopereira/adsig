@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# Runs one chaos row from the scenario matrix through scripts/chaos.sh, and saves
+# the evidence for the run into results/<row>-<timestamp>/.
+#
+#   ./scripts/chaos_run.sh E1                        # kill the executor before the run starts
+#   ./scripts/chaos_run.sh E4                        # kill the executor while a step is running
+#   ./scripts/chaos_run.sh E6 [secs]                 # disconnect the executor mid-run
+#   ./scripts/chaos_run.sh D1 [device] [secs]        # disconnect a driver before the run starts
+#   ./scripts/chaos_run.sh D2 [device] [secs]        # disconnect a driver while its step runs
+#   ./scripts/chaos_run.sh S1 [secs]                 # storage down while the plate reader reads
+#   ./scripts/chaos_run.sh R [seed] [secs]           # random faults from chaos.sh
+#
+# Every fault is applied by scripts/chaos.sh. This script only starts runs, waits
+# for the moment a fault needs, and reads the results back.
+set -uo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+cd "$HERE/.."
+
+EXEC=${EXEC:-http://localhost:5002}
+TIMEOUT=${TIMEOUT:-300}
+CHAOS=./scripts/chaos.sh
+ROW=${1:-}
+[ -n "$ROW" ] || { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+shift
+
+STAMP=$(date +%Y%m%d-%H%M%S)
+OUT="results/$ROW-$STAMP"
+mkdir -p "$OUT"
+LOG="$OUT/log.txt"
+say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$LOG"; }
+
+create_run() {
+  curl -sf -X POST "$EXEC/runs" -H 'Content-Type: application/json' -d '{}' | jq -r '.id'
+}
+
+run_json() { curl -sf "$EXEC/runs/$1"; }
+
+# steps_in <run_id> <status> [device]: how many steps are in that status.
+steps_in() {
+  local dev=${3:-}
+  run_json "$1" | jq -r --arg s "$2" --arg d "$dev" \
+    '[.steps[] | select(.status == $s) | select($d == "" or .device_id == $d)] | length' 2>/dev/null || echo 0
+}
+
+# wait_until <run_id> <status> [device]: wait until a step is in that status.
+wait_until() {
+  local i
+  for i in $(seq 1 "$TIMEOUT"); do
+    [ "$(steps_in "$1" "$2" "${3:-}")" -gt 0 ] && return 0
+    sleep 1
+  done
+  say "timed out waiting for a $2 step${3:+ on $3}"
+  return 1
+}
+
+# wait_done <run_id>: wait for the run to finish, then report its status.
+wait_done() {
+  local i st
+  for i in $(seq 1 "$TIMEOUT"); do
+    st=$(run_json "$1" | jq -r '.status' 2>/dev/null)
+    case "$st" in completed|failed|cancelled) echo "$st"; return 0 ;; esac
+    sleep 1
+  done
+  echo "timeout"
+}
+
+# collect <run_id> <since>: save what the record and the instruments say.
+collect() {
+  local id=$1 since=$2
+  run_json "$id" | jq . > "$OUT/run.json" 2>/dev/null
+  curl -sf "$EXEC/runs/$id/timeline" | jq . > "$OUT/timeline.json" 2>/dev/null
+  docker compose exec -T postgres psql -U lab_admin -d executor_db \
+    -c "select name, device_id, status, attempts, retry_at, error from steps where run_id='$id' order by position" \
+    > "$OUT/steps.txt" 2>&1
+  docker compose exec -T postgres psql -U lab_admin -d executor_db \
+    -c "select id, step_name, attempt, device_id, published_at from outbox where run_id='$id' order by id" \
+    > "$OUT/outbox.txt" 2>&1
+  for p in 7101 7102 7103; do curl -sf --max-time 5 "localhost:$p/status"; done | jq -s . > "$OUT/instruments.json" 2>/dev/null
+  docker compose logs --no-color --since "$since" executor > "$OUT/executor.log" 2>&1
+  docker compose logs --no-color --since "$since" liquid-handler-1 incubator-1 plate-reader-1 > "$OUT/drivers.log" 2>&1
+}
+
+summary() {
+  local id=$1 st=$2
+  {
+    echo "row:      $ROW"
+    echo "run:      $id"
+    echo "status:   $st"
+    echo "steps:"
+    run_json "$id" | jq -r '.steps[] | "  \(.name)  \(.status)  \(.device_id)"'
+    echo "instrument executions for this run:"
+    jq --arg r "$id" '[.[] | select(. != null)] | [.[].executions[] | select(.run_id == $r)] | length' "$OUT/instruments.json" 2>/dev/null
+  } | tee "$OUT/summary.txt" | tee -a "$LOG"
+}
+
+SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+say "row $ROW: starting"
+
+case "$ROW" in
+  E1)
+    id=$(create_run)
+    say "created $id, killing the executor before the start"
+    $CHAOS kill executor 2>&1 | tee -a "$LOG"
+    sleep 3
+    st=$(run_json "$id" | jq -r '.status')
+    say "after the restart the run is still '$st' (expected pending)"
+    ;;
+  E4)
+    id=$(create_run)
+    curl -sf -X POST "$EXEC/runs/$id/start" >/dev/null
+    wait_until "$id" running || true
+    say "step running, killing the executor"
+    $CHAOS kill executor 2>&1 | tee -a "$LOG"
+    st=$(wait_done "$id")
+    ;;
+  E6)
+    secs=${1:-20}
+    id=$(create_run)
+    curl -sf -X POST "$EXEC/runs/$id/start" >/dev/null
+    wait_until "$id" running || true
+    say "step running, disconnecting the executor for ${secs}s"
+    $CHAOS disconnect executor "$secs" 2>&1 | tee -a "$LOG"
+    st=$(wait_done "$id")
+    ;;
+  D1)
+    dev=${1:-plate-reader-1}; secs=${2:-40}
+    id=$(create_run)
+    say "disconnecting $dev for ${secs}s before the start"
+    $CHAOS disconnect "$dev" "$secs" > "$OUT/fault.txt" 2>&1 &
+    sleep 2
+    curl -sf -X POST "$EXEC/runs/$id/start" >/dev/null
+    wait $! || true
+    st=$(wait_done "$id")
+    ;;
+  D2)
+    dev=${1:-liquid-handler-1}; secs=${2:-30}
+    id=$(create_run)
+    curl -sf -X POST "$EXEC/runs/$id/start" >/dev/null
+    wait_until "$id" running "$dev" || true
+    say "step running on $dev, disconnecting it for ${secs}s"
+    $CHAOS disconnect "$dev" "$secs" 2>&1 | tee -a "$LOG"
+    st=$(wait_done "$id")
+    ;;
+  S1)
+    secs=${1:-20}
+    id=$(create_run)
+    curl -sf -X POST "$EXEC/runs/$id/start" >/dev/null
+    wait_until "$id" running plate-reader-1 || true
+    say "plate reader running, storage down for ${secs}s"
+    $CHAOS storage-down "$secs" 2>&1 | tee -a "$LOG"
+    st=$(wait_done "$id")
+    ;;
+  R)
+    seed=${1:-7}; secs=${2:-120}
+    id=$(create_run)
+    say "random faults, seed $seed, for ${secs}s, alongside the run"
+    $CHAOS random --seed "$seed" --for "$secs" > "$OUT/fault.txt" 2>&1 &
+    curl -sf -X POST "$EXEC/runs/$id/start" >/dev/null
+    st=$(wait_done "$id")
+    wait $! || true
+    ;;
+  *)
+    say "unknown row '$ROW'. Instrument faults (D4-D7, D9) are not in chaos.sh and are not run here."
+    exit 2
+    ;;
+esac
+
+st=${st:-unknown}
+collect "$id" "$SINCE"
+summary "$id" "$st"
+say "evidence in $OUT"
