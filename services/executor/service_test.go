@@ -96,7 +96,7 @@ func TestStartRunDispatchesSingleCommand(t *testing.T) {
 			{Name: "read", DeviceID: "plate-reader-1", DependsOn: []string{}, Status: StepPending},
 		},
 	}
-	pub := commonMocks.NewJetStream()
+	pub := commonMocks.NewPublisher()
 	pub.On("Publish", mock.Anything, "lab.command.plate-reader-1", mock.Anything).Return(nil).Once()
 	ex := &Executor{repo: repo, pub: pub}
 

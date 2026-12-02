@@ -7,25 +7,16 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// FakeMessage is one JetStream message. It records the ack decision.
-type FakeMessage struct {
+// jsMsg presents a Delivery as the jetstream.Msg the bus consumes.
+type jsMsg struct {
 	jetstream.Msg
-	Payload  []byte
-	Acked    int
-	Termed   int
-	Naked    bool
-	NakDelay time.Duration
+	d *Delivery
 }
 
-func (m *FakeMessage) Data() []byte { return m.Payload }
-func (m *FakeMessage) Ack() error   { m.Acked++; return nil }
-func (m *FakeMessage) Term() error  { m.Termed++; return nil }
-
-func (m *FakeMessage) NakWithDelay(d time.Duration) error {
-	m.Naked = true
-	m.NakDelay = d
-	return nil
-}
+func (m jsMsg) Data() []byte                       { return m.d.Data() }
+func (m jsMsg) Ack() error                         { return m.d.Ack() }
+func (m jsMsg) NakWithDelay(d time.Duration) error { return m.d.Nak(d) }
+func (m jsMsg) Term() error                        { return m.d.Term() }
 
 // FakeConsumeContext records whether the consumer was stopped.
 type FakeConsumeContext struct {
@@ -38,13 +29,13 @@ func (c *FakeConsumeContext) Stop() { c.Stopped = true }
 // FakeConsumer hands each of Msgs to the handler it is given.
 type FakeConsumer struct {
 	jetstream.Consumer
-	Msgs []*FakeMessage
+	Msgs []*Delivery
 	CC   *FakeConsumeContext
 }
 
 func (c *FakeConsumer) Consume(handler jetstream.MessageHandler, _ ...jetstream.PullConsumeOpt) (jetstream.ConsumeContext, error) {
 	for _, m := range c.Msgs {
-		handler(m)
+		handler(jsMsg{d: m})
 	}
 	if c.CC == nil {
 		c.CC = &FakeConsumeContext{}

@@ -47,18 +47,18 @@ func TestEnsureStreams(t *testing.T) {
 
 func TestSubscribeResults(t *testing.T) {
 	cases := []struct {
-		name      string
-		handleErr error
-		wantAcks  int
+		name            string
+		handleErr       error
+		wantDisposition string
 	}{
-		{name: "acks a result the handler accepts", wantAcks: 1},
-		{name: "does not ack a result the handler rejects", handleErr: errors.New("db down"), wantAcks: 0},
+		{name: "acks a result the handler accepts", wantDisposition: "acked"},
+		{name: "does not ack a result the handler rejects", handleErr: errors.New("db down"), wantDisposition: ""},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			msg := &mocks.FakeMessage{Payload: []byte(`{"status":"completed"}`)}
-			js := &mocks.FakeJetStream{Cons: &mocks.FakeConsumer{Msgs: []*mocks.FakeMessage{msg}}}
+			msg := mocks.NewDelivery("lab.result.plate-reader-1", []byte(`{"status":"completed"}`))
+			js := &mocks.FakeJetStream{Cons: &mocks.FakeConsumer{Msgs: []*mocks.Delivery{msg}}}
 			var got []byte
 			handle := func(_ context.Context, data []byte) error {
 				got = data
@@ -74,8 +74,8 @@ func TestSubscribeResults(t *testing.T) {
 			require.Equal(t, jetstream.AckExplicitPolicy, js.ConsCfg.AckPolicy)
 			require.Equal(t, -1, js.ConsCfg.MaxDeliver)
 			require.Equal(t, 5*time.Minute, js.ConsCfg.AckWait)
-			require.Equal(t, msg.Payload, got)
-			require.Equal(t, tc.wantAcks, msg.Acked)
+			require.Equal(t, msg.Data(), got)
+			require.Equal(t, tc.wantDisposition, msg.Disposition())
 		})
 	}
 }

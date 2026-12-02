@@ -76,7 +76,7 @@ func TestStartRunOutcomes(t *testing.T) {
 				run: RunView{ID: "run-1", Status: tc.runStatus}, steps: tc.steps,
 				runErr: tc.runErr, stepErr: tc.stepErr, revertErr: tc.revertErr,
 			}
-			pub := commonMocks.NewJetStream()
+			pub := commonMocks.NewPublisher()
 			pub.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(tc.publishErr).Maybe()
 			ex := &Executor{repo: repo, pub: pub}
 

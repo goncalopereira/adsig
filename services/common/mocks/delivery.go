@@ -1,44 +1,15 @@
 package mocks
 
 import (
-	"context"
 	"fmt"
 	"sync"
 	"time"
-
-	"github.com/stretchr/testify/mock"
 )
 
-type Message struct {
-	Subject string
-	Data    []byte
-}
-
-// JetStream records publishes in memory.
-type JetStream struct {
-	mock.Mock
-	mu        sync.Mutex
-	Published []Message
-}
-
-func NewJetStream() *JetStream {
-	return &JetStream{}
-}
-
-func (j *JetStream) Publish(ctx context.Context, subject string, data []byte) error {
-	args := j.Called(ctx, subject, data)
-	if err := args.Error(0); err != nil {
-		return err
-	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	j.Published = append(j.Published, Message{Subject: subject, Data: data})
-	return nil
-}
-
-// Delivery is one message handed to a consumer, with the ack decision recorded.
+// Delivery is one message, with the ack decision recorded. It is what the driver
+// sees as a delivery; FakeConsumer wraps it for the NATS consumer.
 type Delivery struct {
-	Subject      string
+	subject      string
 	NumDelivered uint64
 
 	payload     []byte
@@ -48,7 +19,11 @@ type Delivery struct {
 }
 
 func NewDelivery(subject string, data []byte) *Delivery {
-	return &Delivery{Subject: subject, payload: data, NumDelivered: 1}
+	return &Delivery{subject: subject, payload: data, NumDelivered: 1}
+}
+
+func (d *Delivery) Subject() string {
+	return d.subject
 }
 
 func (d *Delivery) Data() []byte {
@@ -57,7 +32,7 @@ func (d *Delivery) Data() []byte {
 
 // Redeliver is the same message again, one delivery later, as after AckWait or a Nak.
 func (d *Delivery) Redeliver() *Delivery {
-	return &Delivery{Subject: d.Subject, payload: d.payload, NumDelivered: d.NumDelivered + 1}
+	return &Delivery{subject: d.subject, payload: d.payload, NumDelivered: d.NumDelivered + 1}
 }
 
 func (d *Delivery) Ack() error {

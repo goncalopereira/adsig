@@ -77,7 +77,7 @@ func TestDeliveryOutcomes(t *testing.T) {
 			if tc.run != nil {
 				in.ExpectRun(job, *tc.run, tc.runErr)
 			}
-			pub := commonMocks.NewJetStream()
+			pub := commonMocks.NewPublisher()
 			pub.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(tc.publishErr).Maybe()
 			store := commonMocks.NewStore("lab-data")
 			for k, v := range tc.objects {

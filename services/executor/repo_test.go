@@ -46,7 +46,7 @@ func TestStartRunHappyPathThroughDB(t *testing.T) {
 	// The response: read the run again.
 	expectGetRun(dbMock, RunRunning, StepRunning)
 
-	pub := commonMocks.NewJetStream()
+	pub := commonMocks.NewPublisher()
 	pub.On("Publish", mock.Anything, "lab.command.plate-reader-1", mock.Anything).Return(nil).Once()
 	ex := &Executor{repo: pgRepo{db: db}, pub: pub}
 

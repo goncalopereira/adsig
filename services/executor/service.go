@@ -129,6 +129,59 @@ func (e *Executor) ListRuns(ctx context.Context) ([]RunView, error) {
 	return runs, nil
 }
 
+// advance asks Decide what to do next for a running run, and carries it out.
+// A failure stops it partway; calling advance again finishes the work, since
+// starts only apply to steps that are still pending.
+func (e *Executor) advance(ctx context.Context, runID string) error {
+	rv, err := e.GetRun(ctx, runID)
+	if err != nil {
+		return err
+	}
+	if rv.Status != RunRunning {
+		return nil
+	}
+	d, err := Decide(runID, rv.Steps)
+	if err != nil {
+		return err
+	}
+	return e.applyDecision(ctx, runID, d)
+}
+
+// applyDecision carries out a decision: each start is marked running and its
+// command published, then the run's status is set.
+func (e *Executor) applyDecision(ctx context.Context, runID string, d Decision) error {
+	for _, s := range d.Starts {
+		if err := e.startStep(ctx, runID, s); err != nil {
+			return err
+		}
+	}
+	if d.RunStatus == "" {
+		return nil
+	}
+	_, err := e.repo.SetRunStatus(ctx, runID, RunRunning, d.RunStatus)
+	return err
+}
+
+// startStep marks one step running, then publishes its command. The conditional
+// update means a step is started at most once.
+func (e *Executor) startStep(ctx context.Context, runID string, s StartedStep) error {
+	marked, err := e.repo.SetStepStatus(ctx, runID, s.Name, StepPending, StepRunning)
+	if err != nil {
+		return fmt.Errorf("mark %s running: %w", s.Name, err)
+	}
+	if !marked {
+		return nil
+	}
+	if err := e.pub.Publish(ctx, s.Subject, s.Payload); err != nil {
+		// Put the step back so the next advance can try again.
+		if _, revertErr := e.repo.SetStepStatus(ctx, runID, s.Name, StepRunning, StepPending); revertErr != nil {
+			return fmt.Errorf("publish %s: %v; revert: %w", s.Name, err, revertErr)
+		}
+		return fmt.Errorf("publish %s: %w", s.Name, err)
+	}
+	return nil
+}
+
 // stepOutcome maps a driver's result status to a step status. ok is false for a
 // status this executor does not know.
 func stepOutcome(driverStatus string) (status string, ok bool) {

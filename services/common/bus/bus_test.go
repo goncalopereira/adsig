@@ -54,11 +54,11 @@ func TestBus(t *testing.T) {
 			require.Equal(t, "executor-results", js.ConsCfg.Durable)
 		}},
 		{"consume settles each message", func(t *testing.T) {
-			acked := &mocks.FakeMessage{Payload: []byte("ack")}
-			naked := &mocks.FakeMessage{Payload: []byte("nak")}
-			termed := &mocks.FakeMessage{Payload: []byte("term")}
+			acked := mocks.NewDelivery("lab.command.plate-reader-1", []byte("ack"))
+			naked := mocks.NewDelivery("lab.command.plate-reader-1", []byte("nak"))
+			termed := mocks.NewDelivery("lab.command.plate-reader-1", []byte("term"))
 			cc := &mocks.FakeConsumeContext{}
-			cons := Consumer{cons: &mocks.FakeConsumer{CC: cc, Msgs: []*mocks.FakeMessage{acked, naked, termed}}}
+			cons := Consumer{cons: &mocks.FakeConsumer{CC: cc, Msgs: []*mocks.Delivery{acked, naked, termed}}}
 
 			stop, err := cons.Consume(func(m Message) {
 				switch string(m.Data()) {
@@ -73,10 +73,10 @@ func TestBus(t *testing.T) {
 			require.NoError(t, err)
 			stop()
 
-			require.Equal(t, 1, acked.Acked)
-			require.True(t, naked.Naked)
-			require.Equal(t, time.Second, naked.NakDelay)
-			require.Equal(t, 1, termed.Termed)
+			require.Equal(t, "acked", acked.Disposition())
+			require.Equal(t, "naked", naked.Disposition())
+			require.Equal(t, time.Second, naked.NakDelay())
+			require.Equal(t, "termed", termed.Disposition())
 			require.True(t, cc.Stopped)
 		}},
 	}

@@ -108,7 +108,7 @@ func TestResultOutcomes(t *testing.T) {
 				steps:     tc.steps,
 				resultErr: tc.resultErr,
 			}
-			pub := commonMocks.NewJetStream()
+			pub := commonMocks.NewPublisher()
 			pub.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 			ex := &Executor{repo: repo, pub: pub}
 
