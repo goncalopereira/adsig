@@ -382,3 +382,9 @@ Not implemented. Recorded so the fix can be picked up later. Evidence: S1 and D2
 - A check that a re-read, if option 3 is used, gets a new job ID and a new attempt.
 
 **Limits to record.** The spool is on the driver's local volume, so losing that volume still means a re-read or a lost measurement. Option 3 covers that case only for the plate reader.
+
+### Origin of `data_lost`
+
+`data_lost` is ours. It is not in the first commit (`15d7049`): not in the README, not in the given code, and not in `messages.go`, which we added. The given `adapter.go` was a skeleton with `Serve` only, so the replay path and its `data_lost` branch are our design.
+
+The README asks that the record be true and that `data_ref` point to the stored data. It does not define a `data_lost` status or say what should happen when stored data is missing. That leaves the fix to our design. The S1 and D2 failures come from this design choice, not from a behaviour the exercise requires.
