@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/automata-tech/distributed-systems-interview/services/driver/instrument"
@@ -170,4 +171,65 @@ func TestServeBusyThenRunsOnRedelivery(t *testing.T) {
 	in.AssertExpectations(t)
 	pub.AssertExpectations(t)
 	store.AssertExpectations(t)
+}
+
+func deliverOnce(t *testing.T, in Instrument, pub Publisher, store Store, data []byte) *driverMocks.Delivery {
+	t.Helper()
+	cons := &fakeConsumer{subscribed: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- serveWith(ctx, cons, in, pub, store) }()
+	<-cons.subscribed
+	d := driverMocks.NewDelivery("lab.command.plate-reader-1", data)
+	cons.handler(d)
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled)
+	return d
+}
+
+func TestDeliveryOutcomes(t *testing.T) {
+	job := instrument.Job{JobID: "job-1", RunID: "run-1", StepName: "read"}
+	valid := commandData(t, job)
+	ok := instrument.Outcome{JobID: job.JobID, Data: []byte("well,absorbance\n")}
+	failed := instrument.Outcome{JobID: job.JobID, Error: "instrument error during read", Retryable: true}
+
+	cases := []struct {
+		name        string
+		data        []byte
+		states      []mocks.State
+		run         *instrument.Outcome
+		runErr      error
+		putErr      error
+		publishErr  error
+		disposition string
+		published   int
+	}{
+		{name: "5 invalid json", data: []byte("nope"), disposition: "termed"},
+		{name: "6 failed outcome", data: valid, states: []mocks.State{mocks.StateIdle, mocks.StateFailed}, run: &failed, disposition: "acked", published: 1},
+		{name: "7 reconcile disagrees", data: valid, states: []mocks.State{mocks.StateIdle, mocks.StateFailed}, run: &ok},
+		{name: "8 ctx ends during run", data: valid, states: []mocks.State{mocks.StateIdle}, run: &instrument.Outcome{}, runErr: context.Canceled},
+		{name: "9 store put fails", data: valid, states: []mocks.State{mocks.StateIdle, mocks.StateCompleted}, run: &ok, putErr: errors.New("store down")},
+		{name: "10 publish fails", data: valid, states: []mocks.State{mocks.StateIdle, mocks.StateCompleted}, run: &ok, publishErr: errors.New("nats down")},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := mocks.New(t, mocks.Options{DeviceID: "plate-reader-1", ProducesData: true})
+			if len(tc.states) > 0 {
+				in.ExpectStates(job, tc.states...)
+			}
+			if tc.run != nil {
+				in.ExpectRun(job, *tc.run, tc.runErr)
+			}
+			pub := driverMocks.NewJetStream("LAB_RESULTS")
+			pub.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(tc.publishErr).Maybe()
+			store := driverMocks.NewStore("lab-data")
+			store.On("Put", mock.Anything, mock.Anything, mock.Anything).Return("", tc.putErr).Maybe()
+
+			d := deliverOnce(t, in, pub, store, tc.data)
+
+			require.Equal(t, tc.disposition, d.Disposition())
+			require.Len(t, pub.Published, tc.published)
+		})
+	}
 }
