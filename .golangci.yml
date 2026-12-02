@@ -1,0 +1,74 @@
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - depguard
+    - errcheck
+    - revive
+  exclusions:
+    rules:
+      # Close and Rollback in given files are not ours to change.
+      - path: services/common/storage/storage\.go
+        linters: [errcheck]
+      - path: services/driver/instrument/instrument\.go
+        linters: [errcheck]
+  settings:
+    revive:
+      rules:
+        # Given code has no doc comments on exported names; keep this off.
+        - name: exported
+          disabled: true
+    depguard:
+      rules:
+        # Only service.go, mapper.go and nats.go may touch the wire contract.
+        # The scheduler and repo must never see messages types.
+        executor-wire-contract:
+          files:
+            - "**/services/executor/*.go"
+            - "!**/services/executor/service.go"
+            - "!**/services/executor/mapper.go"
+            - "!**/services/executor/nats.go"
+            - "!$test"
+          deny:
+            - pkg: "github.com/automata-tech/distributed-systems-interview/services/common/messages"
+              desc: "only service.go, mapper.go and nats.go map to or from messages types"
+
+        # The scheduler is pure: no I/O, no wire types, no storage.
+        scheduler-is-pure:
+          files:
+            - "**/services/executor/scheduler.go"
+          deny:
+            - pkg: "github.com/automata-tech/distributed-systems-interview/services/common/messages"
+              desc: "scheduler returns Decision, the service builds the command"
+            - pkg: "database/sql"
+              desc: "scheduler does no I/O"
+            - pkg: "github.com/nats-io/nats.go"
+              desc: "scheduler does no I/O"
+            - pkg: "log"
+              desc: "scheduler does no I/O"
+            - pkg: "encoding/json"
+              desc: "scheduler does not encode wire messages"
+
+        # The repo runs SQL only: it returns runRow and stepRow, not wire types.
+        repo-sql-only:
+          files:
+            - "**/services/executor/repo.go"
+          deny:
+            - pkg: "github.com/automata-tech/distributed-systems-interview/services/common/messages"
+              desc: "repo stores rows, the service maps them"
+            - pkg: "github.com/nats-io/nats.go"
+              desc: "repo does no messaging"
+
+        # The instrument is given and fixed: it must not depend on the wire or storage.
+        instrument-is-standalone:
+          files:
+            - "**/services/driver/instrument/*.go"
+            - "!$test"
+          deny:
+            - pkg: "github.com/automata-tech/distributed-systems-interview/services/common/messages"
+              desc: "instrument knows nothing of the wire contract"
+            - pkg: "github.com/automata-tech/distributed-systems-interview/services/common/bus"
+              desc: "instrument knows nothing of messaging"
+            - pkg: "github.com/automata-tech/distributed-systems-interview/services/common/storage"
+              desc: "instrument does not store data, the adapter does"

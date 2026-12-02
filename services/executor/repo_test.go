@@ -31,7 +31,7 @@ func expectGetRun(m sqlmock.Sqlmock, runStatus, stepStatus string) {
 func TestStartRunHappyPathThroughDB(t *testing.T) {
 	db, dbMock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	// StartRun: the run goes pending -> running.
 	dbMock.ExpectExec(`UPDATE runs SET status`).

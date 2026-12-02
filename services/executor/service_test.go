@@ -14,8 +14,8 @@ import (
 // fakeRepo keeps one run in memory. It only stores and returns rows; the
 // conditional updates mirror the SQL, which decides nothing itself.
 type fakeRepo struct {
-	run       RunView
-	steps     []StepView
+	run       runRow
+	steps     []stepRow
 	runErr    error // SetRunStatus fails
 	stepErr   error // SetStepStatus to running fails
 	revertErr error // SetStepStatus to pending fails
@@ -46,14 +46,14 @@ func (f *fakeRepo) InsertRun(ctx context.Context, runID, workflowName string, st
 	return errors.New("not used in this test")
 }
 
-func (f *fakeRepo) FindRun(ctx context.Context, runID string) (RunView, bool, error) {
+func (f *fakeRepo) FindRun(ctx context.Context, runID string) (runRow, bool, error) {
 	if runID != f.run.ID {
-		return RunView{}, false, nil
+		return runRow{}, false, nil
 	}
 	return f.run, true, nil
 }
 
-func (f *fakeRepo) ListSteps(ctx context.Context, runID string) ([]StepView, error) {
+func (f *fakeRepo) ListSteps(ctx context.Context, runID string) ([]stepRow, error) {
 	return f.steps, nil
 }
 
@@ -91,8 +91,8 @@ func (f *fakeRepo) SetStepStatus(ctx context.Context, runID, stepName, from, to 
 
 func TestStartRunDispatchesSingleCommand(t *testing.T) {
 	repo := &fakeRepo{
-		run: RunView{ID: "run-1", Status: RunPending},
-		steps: []StepView{
+		run: runRow{ID: "run-1", Status: RunPending},
+		steps: []stepRow{
 			{Name: "read", DeviceID: "plate-reader-1", DependsOn: []string{}, Status: StepPending},
 		},
 	}

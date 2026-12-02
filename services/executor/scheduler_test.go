@@ -1,12 +1,9 @@
 package main
 
 import (
-	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
-	"github.com/automata-tech/distributed-systems-interview/services/common/messages"
 )
 
 func startNames(d Decision) []string {
@@ -66,24 +63,18 @@ func TestDecide(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			d, err := Decide("run-1", tc.steps)
+			d := Decide(tc.steps)
 
-			require.NoError(t, err)
 			require.Equal(t, tc.wantStart, startNames(d))
 			require.Equal(t, tc.wantRun, d.RunStatus)
 		})
 	}
 }
 
-func TestDecideCarriesCommand(t *testing.T) {
+func TestDecideStartsStepOnItsDevice(t *testing.T) {
 	steps := []StepState{{Name: "read", DeviceID: "plate-reader-1", Status: StepPending}}
 
-	d, err := Decide("run-1", steps)
+	d := Decide(steps)
 
-	require.NoError(t, err)
-	require.Len(t, d.Starts, 1)
-	require.Equal(t, "lab.command.plate-reader-1", d.Starts[0].Subject)
-	var cmd messages.JobCommand
-	require.NoError(t, json.Unmarshal(d.Starts[0].Payload, &cmd))
-	require.Equal(t, messages.JobCommand{JobID: "run-1-read", RunID: "run-1", StepName: "read", Device: "plate-reader-1"}, cmd)
+	require.Equal(t, []StartedStep{{Name: "read", DeviceID: "plate-reader-1"}}, d.Starts)
 }

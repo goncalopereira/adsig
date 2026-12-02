@@ -5,9 +5,32 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/lib/pq"
 )
+
+// runRow and stepRow are what the database stores. They are not the API shape:
+// the service maps them to RunView and StepView.
+type runRow struct {
+	ID           string
+	WorkflowName string
+	Status       string
+	CreatedAt    time.Time
+	StartedAt    *time.Time
+	FinishedAt   *time.Time
+}
+
+type stepRow struct {
+	Name       string
+	DeviceID   string
+	DependsOn  []string
+	Status     string
+	StartedAt  *time.Time
+	FinishedAt *time.Time
+	Error      *string
+	DataRef    *string
+}
 
 // stepRepo is the database. It runs SQL and nothing else: the service decides
 // which status changes are allowed. The status words written in the SQL below
@@ -16,8 +39,8 @@ type stepRepo interface {
 	InsertRun(ctx context.Context, runID, workflowName string, steps []StepTemplate) error
 	// FindRun returns the run without its steps. It reports false, with no error,
 	// when there is no run with that id.
-	FindRun(ctx context.Context, runID string) (RunView, bool, error)
-	ListSteps(ctx context.Context, runID string) ([]StepView, error)
+	FindRun(ctx context.Context, runID string) (runRow, bool, error)
+	ListSteps(ctx context.Context, runID string) ([]stepRow, error)
 	ListRunIDs(ctx context.Context) ([]string, error)
 	SetRunStatus(ctx context.Context, runID, from, to string) (bool, error)
 	SetStepStatus(ctx context.Context, runID, stepName, from, to string) (bool, error)
@@ -33,7 +56,7 @@ func (r pgRepo) InsertRun(ctx context.Context, runID, workflowName string, steps
 	if err != nil {
 		return fmt.Errorf("begin: %w", err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO runs (id, workflow_name) VALUES ($1, $2)`, runID, workflowName); err != nil {
@@ -54,32 +77,31 @@ func (r pgRepo) InsertRun(ctx context.Context, runID, workflowName string, steps
 	return nil
 }
 
-func (r pgRepo) FindRun(ctx context.Context, runID string) (RunView, bool, error) {
-	var run RunView
+func (r pgRepo) FindRun(ctx context.Context, runID string) (runRow, bool, error) {
+	var run runRow
 	err := r.db.QueryRowContext(ctx,
 		`SELECT id, workflow_name, status, created_at, started_at, finished_at FROM runs WHERE id = $1`,
 		runID).Scan(&run.ID, &run.WorkflowName, &run.Status, &run.CreatedAt, &run.StartedAt, &run.FinishedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return RunView{}, false, nil
+		return runRow{}, false, nil
 	}
 	if err != nil {
-		return RunView{}, false, fmt.Errorf("find run %s: %w", runID, err)
+		return runRow{}, false, fmt.Errorf("find run %s: %w", runID, err)
 	}
 	return run, true, nil
 }
 
-// ListSteps returns an empty slice, not nil, for a run with no steps, so the API reports [].
-func (r pgRepo) ListSteps(ctx context.Context, runID string) ([]StepView, error) {
+func (r pgRepo) ListSteps(ctx context.Context, runID string) ([]stepRow, error) {
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT name, device_id, depends_on, status, started_at, finished_at, error, data_ref
 		   FROM steps WHERE run_id = $1 ORDER BY position`, runID)
 	if err != nil {
 		return nil, fmt.Errorf("list steps of %s: %w", runID, err)
 	}
-	defer rows.Close()
-	steps := []StepView{}
+	defer func() { _ = rows.Close() }()
+	var steps []stepRow
 	for rows.Next() {
-		var st StepView
+		var st stepRow
 		var deps pq.StringArray
 		if err := rows.Scan(&st.Name, &st.DeviceID, &deps, &st.Status,
 			&st.StartedAt, &st.FinishedAt, &st.Error, &st.DataRef); err != nil {
@@ -99,7 +121,7 @@ func (r pgRepo) ListRunIDs(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list runs: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var ids []string
 	for rows.Next() {
 		var id string

@@ -1,11 +1,5 @@
 package main
 
-import (
-	"encoding/json"
-
-	"github.com/automata-tech/distributed-systems-interview/services/common/messages"
-)
-
 // Decides what should start next. Given, and working.
 //
 // A pure function: it does no I/O and keeps no state. You call it with the
@@ -19,11 +13,10 @@ type StepState struct {
 	Status    string
 }
 
-// StartedStep is one step to start, with the command to send for it.
+// StartedStep is one step to start, on the device that runs it.
 type StartedStep struct {
-	Name    string
-	Subject string
-	Payload []byte
+	Name     string
+	DeviceID string
 }
 
 // Decision is what the executor should do next for a run.
@@ -78,8 +71,7 @@ func NextSteps(steps []StepState) []string {
 //
 // A run finishes when no step is running and none can start. It is failed if any
 // step failed, and completed otherwise. A failed step leaves its dependents pending.
-// Each start carries the command to send for it, so the caller only has to write it.
-func Decide(runID string, steps []StepState) (Decision, error) {
+func Decide(steps []StepState) Decision {
 	devices := map[string]string{}
 	for _, s := range steps {
 		devices[s.Name] = s.DeviceID
@@ -88,30 +80,17 @@ func Decide(runID string, steps []StepState) (Decision, error) {
 	var d Decision
 	names := NextSteps(steps)
 	for _, name := range names {
-		payload, err := json.Marshal(messages.JobCommand{
-			JobID:    runID + "-" + name, // stable, so a redispatch is the same job
-			RunID:    runID,
-			StepName: name,
-			Device:   devices[name],
-		})
-		if err != nil {
-			return Decision{}, err
-		}
-		d.Starts = append(d.Starts, StartedStep{
-			Name:    name,
-			Subject: messages.CommandSubject(devices[name]),
-			Payload: payload,
-		})
+		d.Starts = append(d.Starts, StartedStep{Name: name, DeviceID: devices[name]})
 	}
 	if len(names) > 0 || anyRunning(steps) {
-		return d, nil
+		return d
 	}
 	if anyFailed(steps) {
 		d.RunStatus = RunFailed
 	} else {
 		d.RunStatus = RunCompleted
 	}
-	return d, nil
+	return d
 }
 
 func anyRunning(steps []StepState) bool {

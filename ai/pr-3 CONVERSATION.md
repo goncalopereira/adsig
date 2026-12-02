@@ -52,3 +52,7 @@ Phase 1 depends on Phase 0, since Decide uses StepState and the RunView conversi
 Phases 2 and 3 depend on Phase 1.
 Phase 4 depends on Phase 3.
 Phase 5 depends on everything.
+
+>proposal, mapper between entities, only service can map contract to different layer
+>proposal, extract mapper for service
+>review archiectural boundaries and cotnracts from repo against golangci

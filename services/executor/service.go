@@ -99,18 +99,18 @@ func (e *Executor) CancelRun(ctx context.Context, runID string) (RunView, error)
 }
 
 func (e *Executor) GetRun(ctx context.Context, runID string) (RunView, error) {
-	rv, found, err := e.repo.FindRun(ctx, runID)
+	row, found, err := e.repo.FindRun(ctx, runID)
 	if err != nil {
 		return RunView{}, err
 	}
 	if !found {
 		return RunView{}, ErrRunNotFound
 	}
-	rv.Steps, err = e.repo.ListSteps(ctx, runID)
+	rows, err := e.repo.ListSteps(ctx, runID)
 	if err != nil {
 		return RunView{}, err
 	}
-	return rv, nil
+	return toRunView(row, rows), nil
 }
 
 func (e *Executor) ListRuns(ctx context.Context) ([]RunView, error) {
@@ -129,15 +129,6 @@ func (e *Executor) ListRuns(ctx context.Context) ([]RunView, error) {
 	return runs, nil
 }
 
-// stepStates converts a run's API steps to the scheduler's input.
-func stepStates(rv RunView) []StepState {
-	states := make([]StepState, len(rv.Steps))
-	for i, s := range rv.Steps {
-		states[i] = StepState{Name: s.Name, DeviceID: s.DeviceID, DependsOn: s.DependsOn, Status: s.Status}
-	}
-	return states
-}
-
 // advance asks Decide what to do next for a running run, and carries it out.
 // A failure stops it partway; calling advance again finishes the work, since
 // starts only apply to steps that are still pending.
@@ -149,11 +140,7 @@ func (e *Executor) advance(ctx context.Context, runID string) error {
 	if rv.Status != RunRunning {
 		return nil
 	}
-	d, err := Decide(runID, stepStates(rv))
-	if err != nil {
-		return err
-	}
-	return e.applyDecision(ctx, runID, d)
+	return e.applyDecision(ctx, runID, Decide(stepStates(rv)))
 }
 
 // applyDecision carries out a decision: each start is marked running and its
@@ -181,7 +168,11 @@ func (e *Executor) startStep(ctx context.Context, runID string, s StartedStep) e
 	if !marked {
 		return nil
 	}
-	if err := e.pub.Publish(ctx, s.Subject, s.Payload); err != nil {
+	payload, err := json.Marshal(toJobCommand(runID, s))
+	if err != nil {
+		return fmt.Errorf("encode %s: %w", s.Name, err)
+	}
+	if err := e.pub.Publish(ctx, messages.CommandSubject(s.DeviceID), payload); err != nil {
 		// Put the step back so the next advance can try again.
 		if _, revertErr := e.repo.SetStepStatus(ctx, runID, s.Name, StepRunning, StepPending); revertErr != nil {
 			return fmt.Errorf("publish %s: %v; revert: %w", s.Name, err, revertErr)
@@ -189,18 +180,6 @@ func (e *Executor) startStep(ctx context.Context, runID string, s StartedStep) e
 		return fmt.Errorf("publish %s: %w", s.Name, err)
 	}
 	return nil
-}
-
-// stepOutcome maps a driver's result status to a step status. ok is false for a
-// status this executor does not know.
-func stepOutcome(driverStatus string) (status string, ok bool) {
-	switch driverStatus {
-	case messages.StatusCompleted:
-		return StepCompleted, true
-	case messages.StatusFailed, messages.StatusHung, messages.StatusDataLost:
-		return StepFailed, true
-	}
-	return "", false
 }
 
 // handleResult records one driver result on its step, then advances the run.
