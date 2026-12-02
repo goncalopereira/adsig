@@ -14,7 +14,7 @@ import (
 func TestExecutorCommandRunsOnAdapter(t *testing.T) {
 	fixture, err := os.ReadFile("../common/testdata/command_read.json")
 	require.NoError(t, err)
-	job := instrument.Job{JobID: "run-1-read", RunID: "run-1", StepName: "read"}
+	job := instrument.Job{JobID: "run-1-read-1", RunID: "run-1", StepName: "read"}
 	in := newPlateReader(t, job)
 	pub, store := newResults(t)
 	d := commonMocks.NewDelivery("lab.command.plate-reader-1", fixture)

@@ -217,7 +217,7 @@ func (e *Executor) handleResult(ctx context.Context, data []byte) error {
 	}
 	// A result for a step that is no longer running changes nothing, but the run
 	// still advances, so a retry after a failed dispatch can finish the work.
-	if _, err := e.repo.SetStepResult(ctx, res.RunID, res.StepName, status, res.Error, res.DataRef); err != nil {
+	if _, err := e.repo.SetStepResult(ctx, res.RunID, res.StepName, res.Attempt, status, res.Error, res.DataRef); err != nil {
 		return err
 	}
 	return e.advance(ctx, res.RunID)

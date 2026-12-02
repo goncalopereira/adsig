@@ -233,3 +233,21 @@ func TestCancelClearsUnsentCommands(t *testing.T) {
 	require.Empty(t, repo.pending)
 	require.Empty(t, pub.Published, "a cancelled step's command is never sent")
 }
+
+func TestStaleAttemptResultIsIgnored(t *testing.T) {
+	read := stepRow{Name: "read", DeviceID: "plate-reader-1", DependsOn: []string{}, Status: StepRunning, Attempts: 2}
+	repo := &fakeRepo{run: runRow{ID: "run-1", Status: RunRunning}, steps: []stepRow{read}}
+	pub := commonMocks.NewPublisher()
+	pub.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+	ex := &Executor{repo: repo, pub: pub}
+
+	data, err := json.Marshal(messages.JobResult{
+		JobID: "run-1-read-1", RunID: "run-1", StepName: "read", Device: "plate-reader-1",
+		Status: messages.StatusCompleted, Attempt: 1,
+	})
+	require.NoError(t, err)
+	require.NoError(t, ex.handleResult(context.Background(), data))
+
+	require.Equal(t, StepRunning, repo.steps[0].Status, "attempt 1 is superseded by attempt 2")
+	require.Equal(t, RunRunning, repo.run.Status)
+}

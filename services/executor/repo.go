@@ -57,7 +57,9 @@ type stepRepo interface {
 	// and its unpublished outbox rows, in one transaction. It reports false, with
 	// no error, when the run is finished or does not exist.
 	CancelRun(ctx context.Context, runID string) (bool, error)
-	SetStepResult(ctx context.Context, runID, stepName, to, errMsg, dataRef string) (bool, error)
+	// SetStepResult records an attempt's outcome. It applies only while that
+	// attempt is the step's current one and the step is still running.
+	SetStepResult(ctx context.Context, runID, stepName string, attempt int, to, errMsg, dataRef string) (bool, error)
 }
 
 // outboxRow is one command waiting to be published. The command itself is built
@@ -67,6 +69,7 @@ type outboxRow struct {
 	RunID    string
 	StepName string
 	DeviceID string
+	Attempt  int
 }
 
 type pgRepo struct {
@@ -213,13 +216,14 @@ func (r pgRepo) CancelRun(ctx context.Context, runID string) (bool, error) {
 	return true, nil
 }
 
-// SetStepResult records a step's outcome. It only applies to a running step.
-func (r pgRepo) SetStepResult(ctx context.Context, runID, stepName, to, errMsg, dataRef string) (bool, error) {
+// SetStepResult records an attempt's outcome. It only applies while that attempt
+// is the step's current one and the step is still running.
+func (r pgRepo) SetStepResult(ctx context.Context, runID, stepName string, attempt int, to, errMsg, dataRef string) (bool, error) {
 	res, err := r.db.ExecContext(ctx,
 		`UPDATE steps SET status = $1, finished_at = now(),
 		        error = NULLIF($2, ''), data_ref = NULLIF($3, '')
-		   WHERE run_id = $4 AND name = $5 AND status = $6`,
-		to, errMsg, dataRef, runID, stepName, StepRunning)
+		   WHERE run_id = $4 AND name = $5 AND status = $6 AND attempts = $7`,
+		to, errMsg, dataRef, runID, stepName, StepRunning, attempt)
 	if err != nil {
 		return false, err
 	}
@@ -238,24 +242,21 @@ func (r pgRepo) ApplyDecision(ctx context.Context, runID string, d Decision) ([]
 
 	var rows []outboxRow
 	for _, s := range d.Starts {
-		res, err := tx.ExecContext(ctx,
+		row := outboxRow{RunID: runID, StepName: s.Name, DeviceID: s.DeviceID}
+		err := tx.QueryRowContext(ctx,
 			`UPDATE steps SET status = $1, started_at = now(), attempts = attempts + 1
-			   WHERE run_id = $2 AND name = $3 AND status = $4`,
-			StepRunning, runID, s.Name, StepPending)
+			   WHERE run_id = $2 AND name = $3 AND status = $4
+			   RETURNING attempts`,
+			StepRunning, runID, s.Name, StepPending).Scan(&row.Attempt)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("start %s: %w", s.Name, err)
 		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return nil, err
-		}
-		if n == 0 {
-			continue
-		}
-		row := outboxRow{RunID: runID, StepName: s.Name, DeviceID: s.DeviceID}
 		if err := tx.QueryRowContext(ctx,
-			`INSERT INTO outbox (run_id, step_name, device_id) VALUES ($1, $2, $3) RETURNING id`,
-			runID, s.Name, s.DeviceID).Scan(&row.ID); err != nil {
+			`INSERT INTO outbox (run_id, step_name, device_id, attempt) VALUES ($1, $2, $3, $4) RETURNING id`,
+			runID, s.Name, s.DeviceID, row.Attempt).Scan(&row.ID); err != nil {
 			return nil, fmt.Errorf("outbox %s: %w", s.Name, err)
 		}
 		rows = append(rows, row)
@@ -286,7 +287,7 @@ func (r pgRepo) DrainOutbox(ctx context.Context, limit int, send func(outboxRow)
 	defer func() { _ = tx.Rollback() }()
 
 	rows, err := tx.QueryContext(ctx,
-		`SELECT id, run_id, step_name, device_id FROM outbox
+		`SELECT id, run_id, step_name, device_id, attempt FROM outbox
 		   WHERE published_at IS NULL ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED`, limit)
 	if err != nil {
 		return fmt.Errorf("read outbox: %w", err)
@@ -294,7 +295,7 @@ func (r pgRepo) DrainOutbox(ctx context.Context, limit int, send func(outboxRow)
 	var batch []outboxRow
 	for rows.Next() {
 		var row outboxRow
-		if err := rows.Scan(&row.ID, &row.RunID, &row.StepName, &row.DeviceID); err != nil {
+		if err := rows.Scan(&row.ID, &row.RunID, &row.StepName, &row.DeviceID, &row.Attempt); err != nil {
 			_ = rows.Close()
 			return fmt.Errorf("scan outbox: %w", err)
 		}

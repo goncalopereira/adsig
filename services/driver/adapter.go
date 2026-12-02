@@ -295,6 +295,7 @@ func baseResult(in Instrument, cmd messages.JobCommand) messages.JobResult {
 		RunID:    cmd.RunID,
 		StepName: cmd.StepName,
 		Device:   in.DeviceID(),
+		Attempt:  cmd.Attempt,
 	}
 }
 

@@ -37,8 +37,9 @@ func (f *fakeRepo) ApplyDecision(ctx context.Context, runID string, d Decision) 
 			s := &f.steps[i]
 			if s.Name == st.Name && s.Status == StepPending {
 				s.Status = StepRunning
+				s.Attempts++
 				f.nextID++
-				rows = append(rows, outboxRow{ID: f.nextID, RunID: runID, StepName: s.Name, DeviceID: s.DeviceID})
+				rows = append(rows, outboxRow{ID: f.nextID, RunID: runID, StepName: s.Name, DeviceID: s.DeviceID, Attempt: s.Attempts})
 				break
 			}
 		}
@@ -88,13 +89,13 @@ func (f *fakeRepo) CancelRun(ctx context.Context, runID string) (bool, error) {
 	return true, nil
 }
 
-func (f *fakeRepo) SetStepResult(ctx context.Context, runID, stepName, to, errMsg, dataRef string) (bool, error) {
+func (f *fakeRepo) SetStepResult(ctx context.Context, runID, stepName string, attempt int, to, errMsg, dataRef string) (bool, error) {
 	if f.resultErr != nil {
 		return false, f.resultErr
 	}
 	for i := range f.steps {
 		s := &f.steps[i]
-		if s.Name == stepName && s.Status == StepRunning {
+		if s.Name == stepName && s.Status == StepRunning && s.Attempts == attempt {
 			s.Status = to
 			if errMsg != "" {
 				s.Error = &errMsg

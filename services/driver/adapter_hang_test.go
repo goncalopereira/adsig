@@ -67,7 +67,7 @@ func (h *hangingInstrument) hangEnds(outcome string) {
 }
 
 func hangCommand() messages.JobCommand {
-	return messages.JobCommand{JobID: "run-1-read", RunID: "run-1", StepName: "read", Device: "plate-reader-1"}
+	return messages.JobCommand{JobID: "run-1-read-1", RunID: "run-1", StepName: "read", Device: "plate-reader-1", Attempt: 1}
 }
 
 func TestHungJobIsReportedFromStatus(t *testing.T) {
@@ -121,7 +121,7 @@ func TestBusyDuringHangRefusesRedelivery(t *testing.T) {
 func TestRestartReportsHungFromLedgerWithoutRunning(t *testing.T) {
 	in := newHangingInstrument(false)
 	in.executions = []instrument.Execution{{
-		JobID: "run-1-read", RunID: "run-1", StepName: "read", Outcome: instrument.OutcomeHung, Error: "instrument restarted during the job",
+		JobID: "run-1-read-1", RunID: "run-1", StepName: "read", Outcome: instrument.OutcomeHung, Error: "instrument restarted during the job",
 	}}
 	pub := commonMocks.NewPublisher()
 	pub.On("Publish", mock.Anything, "lab.result.plate-reader-1", mock.Anything).Return(nil).Once()
@@ -144,9 +144,20 @@ func TestHungResultCarriesInstrumentRetryable(t *testing.T) {
 		pub := commonMocks.NewPublisher()
 		pub.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
 
-		exec := instrument.Execution{JobID: "run-1-read", RunID: "run-1", StepName: "read", Outcome: instrument.OutcomeHung}
+		exec := instrument.Execution{JobID: "run-1-read-1", RunID: "run-1", StepName: "read", Outcome: instrument.OutcomeHung}
 		require.NoError(t, publishOutcome(context.Background(), in, pub, hangCommand(), exec, ""))
 
 		require.Equal(t, retryable, decodeResult(t, pub.Published).Retryable, "retryable=%v", retryable)
 	}
+}
+
+func TestResultEchoesCommandAttempt(t *testing.T) {
+	job := instrument.Job{JobID: "run-1-read-2", RunID: "run-1", StepName: "read"}
+	in := newPlateReader(t, job)
+	pub, store := newResults(t)
+	cmd := messages.JobCommand{JobID: "run-1-read-2", RunID: "run-1", StepName: "read", Device: "plate-reader-1", Attempt: 2}
+
+	require.NoError(t, handleCommand(context.Background(), in, pub, store, cmd))
+
+	require.Equal(t, 2, decodeResult(t, pub.Published).Attempt)
 }

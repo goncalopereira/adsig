@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"os"
@@ -44,11 +45,11 @@ func TestStartRunHappyPathThroughDB(t *testing.T) {
 	// dispatch: the step goes pending -> running and its command is recorded in
 	// the outbox, in one transaction, before anything is published.
 	dbMock.ExpectBegin()
-	dbMock.ExpectExec(`UPDATE steps SET status`).
+	dbMock.ExpectQuery(`UPDATE steps SET status`).
 		WithArgs(StepRunning, "run-1", "read", StepPending).
-		WillReturnResult(sqlmock.NewResult(0, 1))
+		WillReturnRows(sqlmock.NewRows([]string{"attempts"}).AddRow(1))
 	dbMock.ExpectQuery(`INSERT INTO outbox`).
-		WithArgs("run-1", "read", "plate-reader-1").
+		WithArgs("run-1", "read", "plate-reader-1", 1).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
 	dbMock.ExpectCommit()
 	// The response: read the run again.
@@ -57,8 +58,8 @@ func TestStartRunHappyPathThroughDB(t *testing.T) {
 	dbMock.ExpectBegin()
 	dbMock.ExpectQuery(`FROM outbox`).
 		WithArgs(outboxBatch).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "run_id", "step_name", "device_id"}).
-			AddRow(1, "run-1", "read", "plate-reader-1"))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "run_id", "step_name", "device_id", "attempt"}).
+			AddRow(1, "run-1", "read", "plate-reader-1", 1))
 	dbMock.ExpectExec(`UPDATE outbox SET published_at`).
 		WithArgs(int64(1)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -198,13 +199,13 @@ func TestApplyDecisionThroughDB(t *testing.T) {
 		{
 			name:     "pending start gets an outbox row",
 			decision: read,
-			wantRows: []outboxRow{{ID: 5, RunID: "run-1", StepName: "read", DeviceID: "plate-reader-1"}},
+			wantRows: []outboxRow{{ID: 5, RunID: "run-1", StepName: "read", DeviceID: "plate-reader-1", Attempt: 1}},
 			setup: func(m sqlmock.Sqlmock) {
-				m.ExpectExec(`UPDATE steps SET status = \$1, started_at = now\(\), attempts = attempts \+ 1`).
+				m.ExpectQuery(`UPDATE steps SET status = \$1, started_at = now\(\), attempts = attempts \+ 1`).
 					WithArgs(StepRunning, "run-1", "read", StepPending).
-					WillReturnResult(sqlmock.NewResult(0, 1))
+					WillReturnRows(sqlmock.NewRows([]string{"attempts"}).AddRow(1))
 				m.ExpectQuery(`INSERT INTO outbox`).
-					WithArgs("run-1", "read", "plate-reader-1").
+					WithArgs("run-1", "read", "plate-reader-1", 1).
 					WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(5))
 				m.ExpectCommit()
 			},
@@ -213,9 +214,9 @@ func TestApplyDecisionThroughDB(t *testing.T) {
 			name:     "step not pending writes no outbox row",
 			decision: read,
 			setup: func(m sqlmock.Sqlmock) {
-				m.ExpectExec(`UPDATE steps SET status`).
+				m.ExpectQuery(`UPDATE steps SET status`).
 					WithArgs(StepRunning, "run-1", "read", StepPending).
-					WillReturnResult(sqlmock.NewResult(0, 0))
+					WillReturnError(sql.ErrNoRows)
 				m.ExpectCommit()
 			},
 		},
@@ -234,7 +235,7 @@ func TestApplyDecisionThroughDB(t *testing.T) {
 			decision: read,
 			wantErr:  dbDown,
 			setup: func(m sqlmock.Sqlmock) {
-				m.ExpectExec(`UPDATE steps SET status`).
+				m.ExpectQuery(`UPDATE steps SET status`).
 					WithArgs(StepRunning, "run-1", "read", StepPending).
 					WillReturnError(dbDown)
 			},
@@ -244,11 +245,11 @@ func TestApplyDecisionThroughDB(t *testing.T) {
 			decision: read,
 			wantErr:  dbDown,
 			setup: func(m sqlmock.Sqlmock) {
-				m.ExpectExec(`UPDATE steps SET status`).
+				m.ExpectQuery(`UPDATE steps SET status`).
 					WithArgs(StepRunning, "run-1", "read", StepPending).
-					WillReturnResult(sqlmock.NewResult(0, 1))
+					WillReturnRows(sqlmock.NewRows([]string{"attempts"}).AddRow(1))
 				m.ExpectQuery(`INSERT INTO outbox`).
-					WithArgs("run-1", "read", "plate-reader-1").
+					WithArgs("run-1", "read", "plate-reader-1", 1).
 					WillReturnError(dbDown)
 			},
 		},
@@ -281,7 +282,7 @@ func TestApplyDecisionThroughDB(t *testing.T) {
 
 func TestDrainOutboxThroughDB(t *testing.T) {
 	dbDown := errors.New("db down")
-	rowCols := []string{"id", "run_id", "step_name", "device_id"}
+	rowCols := []string{"id", "run_id", "step_name", "device_id", "attempt"}
 
 	cases := []struct {
 		name     string
@@ -293,13 +294,13 @@ func TestDrainOutboxThroughDB(t *testing.T) {
 	}{
 		{
 			name:     "two rows sent in order, both marked",
-			rows:     [][]driver.Value{{int64(1), "run-1", "read", "plate-reader-1"}, {int64(2), "run-1", "shake", "liquid-handler-1"}},
+			rows:     [][]driver.Value{{int64(1), "run-1", "read", "plate-reader-1", 1}, {int64(2), "run-1", "shake", "liquid-handler-1", 1}},
 			wantSent: []int64{1, 2},
 			wantOK:   true,
 		},
 		{
 			name:     "send fails on the second row, the first stays marked",
-			rows:     [][]driver.Value{{int64(1), "run-1", "read", "plate-reader-1"}, {int64(2), "run-1", "shake", "liquid-handler-1"}},
+			rows:     [][]driver.Value{{int64(1), "run-1", "read", "plate-reader-1", 1}, {int64(2), "run-1", "shake", "liquid-handler-1", 1}},
 			sendErr:  map[int64]error{2: dbDown},
 			wantSent: []int64{1, 2},
 			wantErr:  dbDown,

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"strconv"
+
 	"github.com/automata-tech/distributed-systems-interview/services/common/messages"
 )
 
@@ -42,14 +44,16 @@ func stepStates(rv RunView) []StepState {
 	return states
 }
 
-// toJobCommand maps an outbox row to the command the driver receives.
-// JobID is stable, so a redispatch is the same job.
+// toJobCommand maps an outbox row to the command the driver receives. JobID
+// names the attempt, so a retry is a new job, while a redispatch of the same
+// attempt is the same job.
 func toJobCommand(row outboxRow) messages.JobCommand {
 	return messages.JobCommand{
-		JobID:    row.RunID + "-" + row.StepName,
+		JobID:    row.RunID + "-" + row.StepName + "-" + strconv.Itoa(row.Attempt),
 		RunID:    row.RunID,
 		StepName: row.StepName,
 		Device:   row.DeviceID,
+		Attempt:  row.Attempt,
 	}
 }
 
