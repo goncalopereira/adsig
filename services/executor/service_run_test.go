@@ -214,3 +214,22 @@ func TestDispatchAfterCancelDoesNotPublish(t *testing.T) {
 	require.Equal(t, StepCancelled, repo.steps[0].Status)
 	require.Empty(t, pub.Published)
 }
+
+func TestCancelClearsUnsentCommands(t *testing.T) {
+	read := stepRow{Name: "read", DeviceID: "plate-reader-1", DependsOn: []string{}, Status: StepPending}
+	repo := &fakeRepo{run: runRow{ID: "run-1", Status: RunPending}, steps: []stepRow{read}}
+	pub := commonMocks.NewPublisher()
+	pub.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+	ex := &Executor{repo: repo, pub: pub}
+
+	_, err := ex.StartRun(context.Background(), "run-1")
+	require.NoError(t, err)
+	require.Len(t, repo.pending, 1, "the start is recorded but not yet sent")
+
+	_, err = ex.CancelRun(context.Background(), "run-1")
+	require.NoError(t, err)
+	require.NoError(t, ex.dispatchPending(context.Background()))
+
+	require.Empty(t, repo.pending)
+	require.Empty(t, pub.Published, "a cancelled step's command is never sent")
+}

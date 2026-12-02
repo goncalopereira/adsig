@@ -78,6 +78,13 @@ func (f *fakeRepo) CancelRun(ctx context.Context, runID string) (bool, error) {
 			s.Status = StepCancelled
 		}
 	}
+	kept := f.pending[:0]
+	for _, row := range f.pending {
+		if row.RunID != runID {
+			kept = append(kept, row)
+		}
+	}
+	f.pending = kept
 	return true, nil
 }
 

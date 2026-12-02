@@ -163,6 +163,11 @@ func TestCancelRunThroughDB(t *testing.T) {
 				} else {
 					stepUpdate.WillReturnResult(sqlmock.NewResult(0, 2))
 				}
+				if tc.stepErr == nil {
+					dbMock.ExpectExec(`DELETE FROM outbox`).
+						WithArgs("run-1").
+						WillReturnResult(sqlmock.NewResult(0, 1))
+				}
 			}
 			tc.wantTx(dbMock)
 

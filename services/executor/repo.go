@@ -51,9 +51,9 @@ type stepRepo interface {
 	// marks each published once send succeeds. It stops at the first failure, so
 	// commands go out in order.
 	DrainOutbox(ctx context.Context, limit int, send func(outboxRow) error) error
-	// CancelRun cancels a pending or running run and its pending or running steps
-	// in one transaction. It reports false, with no error, when the run is finished
-	// or does not exist.
+	// CancelRun cancels a pending or running run, its pending or running steps,
+	// and its unpublished outbox rows, in one transaction. It reports false, with
+	// no error, when the run is finished or does not exist.
 	CancelRun(ctx context.Context, runID string) (bool, error)
 	SetStepResult(ctx context.Context, runID, stepName, to, errMsg, dataRef string) (bool, error)
 }
@@ -198,6 +198,12 @@ func (r pgRepo) CancelRun(ctx context.Context, runID string) (bool, error) {
 		   WHERE run_id = $2 AND status IN ($3, $4)`,
 		StepCancelled, runID, StepPending, StepRunning); err != nil {
 		return false, fmt.Errorf("cancel steps of %s: %w", runID, err)
+	}
+	// Deleted, not marked published: a row marked published would record a command
+	// as sent that never was. A row the relay already sent is no longer pending.
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM outbox WHERE run_id = $1 AND published_at IS NULL`, runID); err != nil {
+		return false, fmt.Errorf("clear outbox of %s: %w", runID, err)
 	}
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("commit: %w", err)
