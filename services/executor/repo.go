@@ -27,6 +27,7 @@ type stepRow struct {
 	DeviceID   string
 	DependsOn  []string
 	Status     string
+	Attempts   int
 	StartedAt  *time.Time
 	FinishedAt *time.Time
 	Error      *string
@@ -114,7 +115,7 @@ func (r pgRepo) FindRun(ctx context.Context, runID string) (runRow, bool, error)
 
 func (r pgRepo) ListSteps(ctx context.Context, runID string) ([]stepRow, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT name, device_id, depends_on, status, started_at, finished_at, error, data_ref
+		`SELECT name, device_id, depends_on, status, attempts, started_at, finished_at, error, data_ref
 		   FROM steps WHERE run_id = $1 ORDER BY position`, runID)
 	if err != nil {
 		return nil, fmt.Errorf("list steps of %s: %w", runID, err)
@@ -124,7 +125,7 @@ func (r pgRepo) ListSteps(ctx context.Context, runID string) ([]stepRow, error) 
 	for rows.Next() {
 		var st stepRow
 		var deps pq.StringArray
-		if err := rows.Scan(&st.Name, &st.DeviceID, &deps, &st.Status,
+		if err := rows.Scan(&st.Name, &st.DeviceID, &deps, &st.Status, &st.Attempts,
 			&st.StartedAt, &st.FinishedAt, &st.Error, &st.DataRef); err != nil {
 			return nil, fmt.Errorf("scan step of %s: %w", runID, err)
 		}
@@ -238,7 +239,7 @@ func (r pgRepo) ApplyDecision(ctx context.Context, runID string, d Decision) ([]
 	var rows []outboxRow
 	for _, s := range d.Starts {
 		res, err := tx.ExecContext(ctx,
-			`UPDATE steps SET status = $1, started_at = now()
+			`UPDATE steps SET status = $1, started_at = now(), attempts = attempts + 1
 			   WHERE run_id = $2 AND name = $3 AND status = $4`,
 			StepRunning, runID, s.Name, StepPending)
 		if err != nil {

@@ -25,6 +25,7 @@ CREATE TABLE steps (
     device_id   TEXT        NOT NULL,
     depends_on  TEXT[]      NOT NULL DEFAULT '{}',
     status      TEXT        NOT NULL DEFAULT 'pending',
+    attempts    INT         NOT NULL DEFAULT 0,
     started_at  TIMESTAMPTZ,
     finished_at TIMESTAMPTZ,
     error       TEXT,
