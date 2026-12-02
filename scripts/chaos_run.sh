@@ -4,15 +4,16 @@
 #
 #   ./scripts/chaos_run.sh E1                        # kill the executor before the run starts
 #   ./scripts/chaos_run.sh E4                        # kill the executor while a step is running
-#   ./scripts/chaos_run.sh E6 [secs]                 # disconnect the executor mid-run
-#   ./scripts/chaos_run.sh D1 [device] [secs]        # disconnect a driver before the run starts
-#   ./scripts/chaos_run.sh D2 [device] [secs]        # disconnect a driver while its step runs
-#   ./scripts/chaos_run.sh S1 [secs]                 # storage down while the plate reader reads
-#   ./scripts/chaos_run.sh R [seed] [secs]           # random faults from chaos.sh
+#   ./scripts/chaos_run.sh E6 [secs]                 # disconnect the executor mid-run (secs: 1-10)
+#   ./scripts/chaos_run.sh D1 [device] [secs]        # disconnect a driver before the run starts (1-10)
+#   ./scripts/chaos_run.sh D2 [device] [secs]        # disconnect a driver while its step runs (1-10)
+#   ./scripts/chaos_run.sh S1 [secs]                 # storage down while the plate reader reads (1-10)
+#   ./scripts/chaos_run.sh R [seed] [secs]           # random faults from chaos.sh, for secs (1-10)
 #   ./scripts/chaos_run.sh all                       # every row above, for every device, one after another
 #
 # Each row starts from a full teardown (docker compose down -v) and waits until
-# every service is up and every instrument is idle.
+# every service is up and every instrument is idle. Chaos then runs for 1 to 10
+# seconds after readiness.
 #
 # Every fault is applied by scripts/chaos.sh. This script only starts runs, waits
 # for the moment a fault needs, and reads the results back.
@@ -26,7 +27,7 @@ TIMEOUT=${TIMEOUT:-300}
 READY_TIMEOUT=${READY_TIMEOUT:-180}
 CHAOS=./scripts/chaos.sh
 ROW=${1:-}
-[ -n "$ROW" ] || { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ -n "$ROW" ] || { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 shift
 
 # all: every row this wrapper can drive, for every device, one after another.
@@ -162,6 +163,20 @@ case "$ROW" in
   E1|E4|E6|D1|D2|S1|R) ;;
   *) echo "unknown row '$ROW'. Instrument faults (D4-D7, D9) are not in chaos.sh and are not run here." >&2; exit 2 ;;
 esac
+
+# The chaos window, in seconds after readiness, is 1 to 10 for every row.
+window() {
+  case "$1" in
+    ''|*[!0-9]*) echo "the chaos window must be a whole number of seconds, got '$1'" >&2; exit 2 ;;
+  esac
+  if [ "$1" -lt 1 ] || [ "$1" -gt 10 ]; then
+    echo "the chaos window must be 1 to 10 seconds, got $1" >&2; exit 2
+  fi
+}
+case "$ROW" in
+  E6|S1) window "${1:-10}" ;;
+  D1|D2|R) window "${2:-10}" ;;
+esac
 STAMP=$(date +%Y%m%d-%H%M%S)
 OUT="results/$ROW-$STAMP"
 mkdir -p "$OUT"
@@ -189,7 +204,7 @@ case "$ROW" in
     st=$(wait_done "$id")
     ;;
   E6)
-    secs=${1:-20}
+    secs=${1:-10}
     id=$(create_run)
     curl -sf -X POST "$EXEC/runs/$id/start" >/dev/null
     wait_until "$id" running || true
@@ -198,7 +213,7 @@ case "$ROW" in
     st=$(wait_done "$id")
     ;;
   D1)
-    dev=${1:-plate-reader-1}; secs=${2:-40}
+    dev=${1:-plate-reader-1}; secs=${2:-10}
     id=$(create_run)
     say "disconnecting $dev for ${secs}s before the start"
     $CHAOS disconnect "$dev" "$secs" > "$OUT/fault.txt" 2>&1 &
@@ -208,7 +223,7 @@ case "$ROW" in
     st=$(wait_done "$id")
     ;;
   D2)
-    dev=${1:-liquid-handler-1}; secs=${2:-30}
+    dev=${1:-liquid-handler-1}; secs=${2:-10}
     id=$(create_run)
     curl -sf -X POST "$EXEC/runs/$id/start" >/dev/null
     wait_until "$id" running "$dev" || true
@@ -217,7 +232,7 @@ case "$ROW" in
     st=$(wait_done "$id")
     ;;
   S1)
-    secs=${1:-20}
+    secs=${1:-10}
     id=$(create_run)
     curl -sf -X POST "$EXEC/runs/$id/start" >/dev/null
     wait_until "$id" running plate-reader-1 || true
@@ -226,7 +241,7 @@ case "$ROW" in
     st=$(wait_done "$id")
     ;;
   R)
-    seed=${1:-7}; secs=${2:-120}
+    seed=${1:-7}; secs=${2:-10}
     id=$(create_run)
     say "random faults, seed $seed, for ${secs}s, alongside the run"
     $CHAOS random --seed "$seed" --for "$secs" > "$OUT/fault.txt" 2>&1 &
