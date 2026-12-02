@@ -10,37 +10,84 @@ import (
 
 // CreateRun is the resolver for the createRun field.
 func (r *mutationResolver) CreateRun(ctx context.Context, workflowName *string) (*Run, error) {
-	panic("not implemented")
+	name := ""
+	if workflowName != nil {
+		name = *workflowName
+	}
+	set, err := loadWorkflowSet(r.workflowsPath)
+	if err != nil {
+		return nil, err
+	}
+	if name == "" {
+		name = set.Default()
+	}
+	tmpl, err := set.Get(name)
+	if err != nil {
+		return nil, gqlErr("BAD_REQUEST", err.Error())
+	}
+	rv, err := r.exec.CreateRun(ctx, name, tmpl)
+	if err != nil {
+		return nil, toGQLError(err)
+	}
+	return toRun(rv), nil
 }
 
 // StartRun is the resolver for the startRun field.
 func (r *mutationResolver) StartRun(ctx context.Context, id string) (*Run, error) {
-	panic("not implemented")
+	rv, err := r.exec.StartRun(ctx, id)
+	if err != nil {
+		return nil, toGQLError(err)
+	}
+	return toRun(rv), nil
 }
 
 // CancelRun is the resolver for the cancelRun field.
 func (r *mutationResolver) CancelRun(ctx context.Context, id string) (*Run, error) {
-	panic("not implemented")
+	rv, err := r.exec.CancelRun(ctx, id)
+	if err != nil {
+		return nil, toGQLError(err)
+	}
+	return toRun(rv), nil
 }
 
 // Runs is the resolver for the runs field.
 func (r *queryResolver) Runs(ctx context.Context) ([]*Run, error) {
-	panic("not implemented")
+	rvs, err := r.exec.ListRuns(ctx)
+	if err != nil {
+		return nil, toGQLError(err)
+	}
+	out := []*Run{}
+	for _, rv := range rvs {
+		out = append(out, toRun(rv))
+	}
+	return out, nil
 }
 
 // Run is the resolver for the run field.
 func (r *queryResolver) Run(ctx context.Context, id string) (*Run, error) {
-	panic("not implemented")
+	rv, err := r.exec.GetRun(ctx, id)
+	if err != nil {
+		return nil, toGQLError(err)
+	}
+	return toRun(rv), nil
 }
 
 // Workflows is the resolver for the workflows field.
 func (r *queryResolver) Workflows(ctx context.Context) ([]*Workflow, error) {
-	panic("not implemented")
+	set, err := loadWorkflowSet(r.workflowsPath)
+	if err != nil {
+		return nil, err
+	}
+	return toWorkflows(set)
 }
 
 // Timeline is the resolver for the timeline field.
 func (r *queryResolver) Timeline(ctx context.Context, runID string) (*Timeline, error) {
-	panic("not implemented")
+	rv, err := r.exec.GetRun(ctx, runID)
+	if err != nil {
+		return nil, toGQLError(err)
+	}
+	return toTimeline(rv), nil
 }
 
 // Mutation returns MutationResolver implementation.
@@ -53,13 +100,3 @@ type (
 	mutationResolver struct{ *Resolver }
 	queryResolver    struct{ *Resolver }
 )
-
-// !!! WARNING !!!
-// The code below was going to be deleted when updating resolvers. It has been copied here so you have
-// one last chance to move it out of harms way if you want. There are two reasons this happens:
-//  - When renaming or deleting a resolver the old code will be put in here. You can safely delete
-//    it when you're done.
-//  - You have helper methods in this file. Move them out to keep these resolver files clean.
-/*
-	type Resolver struct{}
-*/
