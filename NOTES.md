@@ -61,6 +61,7 @@ AI is sometimes opinianated in such a large codebase and ends up suggesting fixe
 happy path is the MVP and building around it gives initial interfaces
 chaos tool is useful to raise visibility and importance of failure and resiliance
 
+use mock and gotestsum
 
 TODO
 . **Your topology.** What goes between the executor and the drivers: the
@@ -74,3 +75,4 @@ TODO
 5. **What is still not true**, or not proven. Where the boundary of your work
    is, and whether you drew it on purpose.
 6. **How long you spent.**
+
