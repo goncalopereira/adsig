@@ -48,3 +48,29 @@ CancelRun	// TODO
 
 First clean domain is adapter, can be unit tested to run command on instrument
 Starting with happy path and adding instrument edge cases from interface
+
+focus on reliability, resilience
+CI/CD, telemetry, cleaner commits with conventional commits not in scope due to time constraint
+
+Large exercise codebase, closer to real work and true legacy improvements
+Required more reading and design upfront so the time to start was delayed
+needed engineering constraint to not overengineer and align to MVP as well as building incremental inside out:
+instrument is fixed, adapter is bound to instrument, executor has define responsabilities and flow
+AI is sometimes opinianated in such a large codebase and ends up suggesting fixes and not just summarising or acting so needs to be constrained not to affect workflow
+
+happy path is the MVP and building around it gives initial interfaces
+chaos tool is useful to raise visibility and importance of failure and resiliance
+
+
+TODO
+. **Your topology.** What goes between the executor and the drivers: the
+   subjects, and any streams and consumers. Who sends what, who acknowledges
+   what, and when. Where each piece of state lives. A diagram is welcome.
+2. **Why this topology**, and the decisions that shaped it. For each one, what
+   you chose instead of the alternatives, and why.
+3. **Your GraphQL schema**, and why it is shaped that way.
+4. **What you did to break it, and what happened.** Seeds, commands, what you
+   saw. What you changed because of it.
+5. **What is still not true**, or not proven. Where the boundary of your work
+   is, and whether you drew it on purpose.
+6. **How long you spent.**
