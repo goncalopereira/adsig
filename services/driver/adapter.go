@@ -282,6 +282,7 @@ func publishOutcome(ctx context.Context, in Instrument, pub bus.Publisher, cmd m
 	case instrument.OutcomeHung:
 		res.Status = messages.StatusHung
 		res.Error = exec.Error
+		res.Retryable = in.FailuresRetryable()
 	default:
 		return fmt.Errorf("job %s: previous execution ended %s", cmd.JobID, exec.Outcome)
 	}
