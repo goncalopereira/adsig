@@ -282,3 +282,31 @@ Scenarios the system must survive, grouped by the fault that causes them. "Check
 - The README requires the executor to survive NATS and Postgres failures, and the given scripts can't break either. Those rows stay untested.
 - The README's "what you did to break it" needs a reproduction for each scenario relied on. Only unit tests cover most rows today.
 - Check 5 conflicts with retries. Either the note explains why retries are right despite the check, or retries are disabled when that check runs.
+
+### Chaos runs: how they are run, and their gaps
+
+**How runs are made.** `scripts/chaos_run.sh` is the only way chaos is applied. Every fault goes through `scripts/chaos.sh`. `chaos_run.sh <row>` runs one matrix row; `chaos_run.sh all` runs every row the wrapper can drive, for every device, one after another, and writes `results/ALL-<timestamp>/index.md`.
+
+Each row:
+
+1. Tears the stack down (`docker compose down -v --remove-orphans`) and brings it up again (`docker compose up -d --build`).
+2. Waits, up to 180 s, until the executor is healthy and has logged that it is ready, each driver has logged that it is ready, and each instrument reports `busy: false`, `fail_pct: 0`, and `hang_pct: 0`. A row that does not become ready is not run.
+3. Creates and starts a run, then applies its fault. Each fault lasts 1 to 10 seconds, after readiness.
+4. Waits for the run to finish, up to 300 s.
+5. Saves the evidence (run, timeline, steps with attempts, outbox, instrument status, executor and driver logs) into `results/<row>-<timestamp>/`.
+
+Rows: E1, E4, E6, D1 and D2 for each of the three devices, S1, and R with seeds 7 and 11.
+
+**Which rows test retries.** None of the `chaos.sh` rows. A retry needs a failed or hung result, and `chaos.sh` can only cause kills, disconnects, and storage outages. Retry is tested only by the unit and sqlmock tests, and end to end only by the instrument fault rows (D4, D6, D9), which the wrapper does not drive.
+
+**Gaps.**
+
+- Nothing has been run against the Docker stack. The wrapper is syntax-checked and the code it drives is unit tested.
+- The instrument fault rows (D4 to D7, D9) are not run, because `chaos.sh` cannot inject them and the rule is to use the wrapper only.
+- Not in the matrix: E2, E3, E5, E7, D8, C5, S3, and any NATS or Postgres fault. The README names NATS and Postgres as unreliable, and no script breaks either.
+- No baseline row. Nothing runs without a fault, so a failure cannot be compared with a healthy stack.
+- `E1` is not a true kill-before-start. `chaos.sh kill` restarts the executor at once, so the executor is down only briefly.
+- The readiness check matches the log text "ready". A change to that text would make every row time out.
+- Expected outcomes are in this file, not in the script. A person compares the evidence with them.
+- Only the default workflow is used, and only two random seeds.
+- `results/` is untracked, so the evidence is not part of the repository or the PR.
