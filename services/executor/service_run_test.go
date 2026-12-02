@@ -29,8 +29,7 @@ func TestStartRunOutcomes(t *testing.T) {
 		runStatus    string
 		steps        []stepRow
 		runErr       error
-		stepErr      error
-		revertErr    error
+		applyErr     error
 		publishErr   error
 		wantErr      error
 		wantRun      string
@@ -60,13 +59,10 @@ func TestStartRunOutcomes(t *testing.T) {
 			wantRun: RunRunning, wantSteps: map[string]string{"read": StepRunning}},
 		{name: "run status update fails", runStatus: RunPending, steps: []stepRow{read},
 			runErr: dbDown, wantErr: dbDown, wantRun: RunPending, wantSteps: map[string]string{"read": StepPending}},
-		{name: "mark running fails", runStatus: RunPending, steps: []stepRow{read},
-			stepErr: dbDown, wantErr: dbDown, wantRun: RunRunning, wantSteps: map[string]string{"read": StepPending}},
-		{name: "publish fails, step reverted", runStatus: RunPending, steps: []stepRow{read},
-			publishErr: natsDown, wantErr: natsDown, wantRun: RunRunning, wantSteps: map[string]string{"read": StepPending}},
-		{name: "publish and revert fail, step stuck", runStatus: RunPending, steps: []stepRow{read},
-			publishErr: natsDown, revertErr: dbDown, wantErr: dbDown,
-			wantRun: RunRunning, wantSteps: map[string]string{"read": StepRunning}},
+		{name: "decision not recorded, nothing published", runStatus: RunPending, steps: []stepRow{read},
+			applyErr: dbDown, wantErr: dbDown, wantRun: RunRunning, wantSteps: map[string]string{"read": StepPending}},
+		{name: "publish fails, step stays running for the relay", runStatus: RunPending, steps: []stepRow{read},
+			publishErr: natsDown, wantErr: natsDown, wantRun: RunRunning, wantSteps: map[string]string{"read": StepRunning}},
 	}
 
 	for _, tc := range cases {
@@ -77,13 +73,16 @@ func TestStartRunOutcomes(t *testing.T) {
 			}
 			repo := &fakeRepo{
 				run: runRow{ID: "run-1", Status: tc.runStatus}, steps: tc.steps,
-				runErr: tc.runErr, stepErr: tc.stepErr, revertErr: tc.revertErr,
+				runErr: tc.runErr, applyErr: tc.applyErr,
 			}
 			pub := commonMocks.NewPublisher()
 			pub.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(tc.publishErr).Maybe()
 			ex := &Executor{repo: repo, pub: pub}
 
 			_, err := ex.StartRun(context.Background(), runID)
+			if err == nil {
+				err = ex.dispatchPending(context.Background())
+			}
 
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)
@@ -210,8 +209,27 @@ func TestDispatchAfterCancelDoesNotPublish(t *testing.T) {
 	_, err := ex.CancelRun(context.Background(), "run-1")
 	require.NoError(t, err)
 
-	require.NoError(t, ex.startStep(context.Background(), "run-1", StepState{Name: "shake", DeviceID: "liquid-handler-1"}))
+	require.NoError(t, ex.advance(context.Background(), "run-1"))
 
 	require.Equal(t, StepCancelled, repo.steps[0].Status)
 	require.Empty(t, pub.Published)
+}
+
+func TestCancelClearsUnsentCommands(t *testing.T) {
+	read := stepRow{Name: "read", DeviceID: "plate-reader-1", DependsOn: []string{}, Status: StepPending}
+	repo := &fakeRepo{run: runRow{ID: "run-1", Status: RunPending}, steps: []stepRow{read}}
+	pub := commonMocks.NewPublisher()
+	pub.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+	ex := &Executor{repo: repo, pub: pub}
+
+	_, err := ex.StartRun(context.Background(), "run-1")
+	require.NoError(t, err)
+	require.Len(t, repo.pending, 1, "the start is recorded but not yet sent")
+
+	_, err = ex.CancelRun(context.Background(), "run-1")
+	require.NoError(t, err)
+	require.NoError(t, ex.dispatchPending(context.Background()))
+
+	require.Empty(t, repo.pending)
+	require.Empty(t, pub.Published, "a cancelled step's command is never sent")
 }

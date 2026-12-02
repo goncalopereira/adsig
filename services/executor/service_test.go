@@ -17,11 +17,48 @@ type fakeRepo struct {
 	run         runRow
 	steps       []stepRow
 	runErr      error // SetRunStatus fails
-	stepErr     error // SetStepStatus to running fails
-	revertErr   error // SetStepStatus to pending fails
+	applyErr    error // ApplyDecision fails
 	resultErr   error // SetStepResult fails
 	cancelErr   error // CancelRun fails
 	cancelCalls int   // how many times CancelRun was called
+	nextID      int64
+	pending     []outboxRow // rows written by ApplyDecision, not yet sent
+}
+
+// ApplyDecision mirrors the SQL: each start whose step is pending becomes running
+// and gets an outbox row; the run status is set if the decision ends it.
+func (f *fakeRepo) ApplyDecision(ctx context.Context, runID string, d Decision) ([]outboxRow, error) {
+	if f.applyErr != nil {
+		return nil, f.applyErr
+	}
+	var rows []outboxRow
+	for _, st := range d.Starts {
+		for i := range f.steps {
+			s := &f.steps[i]
+			if s.Name == st.Name && s.Status == StepPending {
+				s.Status = StepRunning
+				f.nextID++
+				rows = append(rows, outboxRow{ID: f.nextID, RunID: runID, StepName: s.Name, DeviceID: s.DeviceID})
+				break
+			}
+		}
+	}
+	f.pending = append(f.pending, rows...)
+	if d.RunStatus != "" && f.run.Status == RunRunning {
+		f.run.Status = d.RunStatus
+	}
+	return rows, nil
+}
+
+// DrainOutbox sends the pending rows in order, stopping at the first failure.
+func (f *fakeRepo) DrainOutbox(ctx context.Context, limit int, send func(outboxRow) error) error {
+	for len(f.pending) > 0 {
+		if err := send(f.pending[0]); err != nil {
+			return err
+		}
+		f.pending = f.pending[1:]
+	}
+	return nil
 }
 
 // CancelRun mirrors the SQL: a pending or running run and its pending or running
@@ -41,6 +78,13 @@ func (f *fakeRepo) CancelRun(ctx context.Context, runID string) (bool, error) {
 			s.Status = StepCancelled
 		}
 	}
+	kept := f.pending[:0]
+	for _, row := range f.pending {
+		if row.RunID != runID {
+			kept = append(kept, row)
+		}
+	}
+	f.pending = kept
 	return true, nil
 }
 
@@ -94,23 +138,6 @@ func (f *fakeRepo) SetRunStatus(ctx context.Context, runID, from, to string) (bo
 	return true, nil
 }
 
-func (f *fakeRepo) SetStepStatus(ctx context.Context, runID, stepName, from, to string) (bool, error) {
-	if to == StepRunning && f.stepErr != nil {
-		return false, f.stepErr
-	}
-	if to == StepPending && f.revertErr != nil {
-		return false, f.revertErr
-	}
-	for i := range f.steps {
-		s := &f.steps[i]
-		if s.Name == stepName && s.Status == from {
-			s.Status = to
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
 func TestStartRunDispatchesSingleCommand(t *testing.T) {
 	repo := &fakeRepo{
 		run: runRow{ID: "run-1", Status: RunPending},
@@ -123,8 +150,9 @@ func TestStartRunDispatchesSingleCommand(t *testing.T) {
 	ex := &Executor{repo: repo, pub: pub}
 
 	rv, err := ex.StartRun(context.Background(), "run-1")
-
 	require.NoError(t, err)
+	require.NoError(t, ex.dispatchPending(context.Background()))
+
 	require.Equal(t, RunRunning, rv.Status)
 	require.Equal(t, StepRunning, rv.Steps[0].Status)
 	require.Len(t, pub.Published, 1)

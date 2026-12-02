@@ -39,10 +39,14 @@ type Executor struct {
 	repo        stepRepo
 	pub         bus.Publisher
 	stopResults func()
+	// wake tells the relay that new outbox rows exist. It holds at most one signal.
+	wake      chan struct{}
+	stopRelay func()
+	relayDone chan struct{}
 }
 
 func NewExecutor(db *sql.DB, nc *nats.Conn, st *storage.Storage) *Executor {
-	return &Executor{nc: nc, storage: st, repo: pgRepo{db: db}}
+	return &Executor{nc: nc, storage: st, repo: pgRepo{db: db}, wake: make(chan struct{}, 1)}
 }
 
 // Start is called once, when the executor process starts. It creates the
@@ -58,6 +62,10 @@ func (e *Executor) Start(ctx context.Context) error {
 		return err
 	}
 	e.stopResults = stop
+	relayCtx, cancel := context.WithCancel(context.Background())
+	e.stopRelay = cancel
+	e.relayDone = make(chan struct{})
+	go e.runRelay(relayCtx)
 	log.Printf("executor: started, consuming results")
 	return nil
 }
@@ -66,6 +74,10 @@ func (e *Executor) Start(ctx context.Context) error {
 func (e *Executor) Close() {
 	if e.stopResults != nil {
 		e.stopResults()
+	}
+	if e.stopRelay != nil {
+		e.stopRelay()
+		<-e.relayDone
 	}
 }
 
@@ -156,43 +168,38 @@ func (e *Executor) advance(ctx context.Context, runID string) error {
 	return e.applyDecision(ctx, runID, Decide(stepStates(rv)))
 }
 
-// applyDecision carries out a decision: each start is marked running and its
-// command published, then the run's status is set.
+// applyDecision records a decision. Its commands are sent by the relay, which
+// is woken once the rows are committed.
 func (e *Executor) applyDecision(ctx context.Context, runID string, d Decision) error {
-	for _, s := range d.Starts {
-		if err := e.startStep(ctx, runID, s); err != nil {
-			return err
-		}
-	}
-	if d.RunStatus == "" {
-		return nil
-	}
-	_, err := e.repo.SetRunStatus(ctx, runID, RunRunning, d.RunStatus)
-	return err
-}
-
-// startStep marks one step running, then publishes its command. The conditional
-// update means a step is started at most once.
-func (e *Executor) startStep(ctx context.Context, runID string, s StepState) error {
-	marked, err := e.repo.SetStepStatus(ctx, runID, s.Name, StepPending, StepRunning)
+	rows, err := e.repo.ApplyDecision(ctx, runID, d)
 	if err != nil {
-		return fmt.Errorf("mark %s running: %w", s.Name, err)
+		return fmt.Errorf("apply decision for %s: %w", runID, err)
 	}
-	if !marked {
-		return nil
-	}
-	payload, err := json.Marshal(toJobCommand(runID, s))
-	if err != nil {
-		return fmt.Errorf("encode %s: %w", s.Name, err)
-	}
-	if err := e.pub.Publish(ctx, messages.CommandSubject(s.DeviceID), payload); err != nil {
-		// Put the step back so the next advance can try again.
-		if _, revertErr := e.repo.SetStepStatus(ctx, runID, s.Name, StepRunning, StepPending); revertErr != nil {
-			return fmt.Errorf("publish %s: %v; revert: %w", s.Name, err, revertErr)
+	if len(rows) > 0 {
+		select {
+		case e.wake <- struct{}{}:
+		default:
 		}
-		return fmt.Errorf("publish %s: %w", s.Name, err)
 	}
 	return nil
+}
+
+// dispatchPending sends the outbox rows that are waiting, in order. The relay
+// calls it; a failure leaves the rows for the next pass.
+func (e *Executor) dispatchPending(ctx context.Context) error {
+	if e.pub == nil {
+		return errNotStarted
+	}
+	return e.repo.DrainOutbox(ctx, outboxBatch, func(row outboxRow) error {
+		payload, err := json.Marshal(toJobCommand(row))
+		if err != nil {
+			return fmt.Errorf("encode %s: %w", row.StepName, err)
+		}
+		if err := e.pub.Publish(ctx, messages.CommandSubject(row.DeviceID), payload); err != nil {
+			return fmt.Errorf("publish %s: %w", row.StepName, err)
+		}
+		return nil
+	})
 }
 
 // handleResult records one driver result on its step, then advances the run.

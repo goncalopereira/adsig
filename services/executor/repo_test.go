@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
 	"os"
 	"testing"
@@ -40,18 +41,36 @@ func TestStartRunHappyPathThroughDB(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	// dispatchReady: read the run as it is now.
 	expectGetRun(dbMock, RunRunning, StepPending)
-	// dispatch: the step goes pending -> running before its command is sent.
+	// dispatch: the step goes pending -> running and its command is recorded in
+	// the outbox, in one transaction, before anything is published.
+	dbMock.ExpectBegin()
 	dbMock.ExpectExec(`UPDATE steps SET status`).
 		WithArgs(StepRunning, "run-1", "read", StepPending).
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	dbMock.ExpectQuery(`INSERT INTO outbox`).
+		WithArgs("run-1", "read", "plate-reader-1").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
+	dbMock.ExpectCommit()
 	// The response: read the run again.
 	expectGetRun(dbMock, RunRunning, StepRunning)
+	// The relay sends the row, then marks it published.
+	dbMock.ExpectBegin()
+	dbMock.ExpectQuery(`FROM outbox`).
+		WithArgs(outboxBatch).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "run_id", "step_name", "device_id"}).
+			AddRow(1, "run-1", "read", "plate-reader-1"))
+	dbMock.ExpectExec(`UPDATE outbox SET published_at`).
+		WithArgs(int64(1)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	dbMock.ExpectCommit()
 
 	pub := commonMocks.NewPublisher()
 	pub.On("Publish", mock.Anything, "lab.command.plate-reader-1", mock.Anything).Return(nil).Once()
 	ex := &Executor{repo: pgRepo{db: db}, pub: pub}
 
 	rv, err := ex.StartRun(context.Background(), "run-1")
+	require.NoError(t, err)
+	require.NoError(t, ex.dispatchPending(context.Background()))
 
 	require.NoError(t, err)
 	require.Equal(t, RunRunning, rv.Status)
@@ -144,6 +163,11 @@ func TestCancelRunThroughDB(t *testing.T) {
 				} else {
 					stepUpdate.WillReturnResult(sqlmock.NewResult(0, 2))
 				}
+				if tc.stepErr == nil {
+					dbMock.ExpectExec(`DELETE FROM outbox`).
+						WithArgs("run-1").
+						WillReturnResult(sqlmock.NewResult(0, 1))
+				}
 			}
 			tc.wantTx(dbMock)
 
@@ -155,6 +179,173 @@ func TestCancelRunThroughDB(t *testing.T) {
 				require.NoError(t, err)
 			}
 			require.Equal(t, tc.wantOK, ok)
+			require.NoError(t, dbMock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestApplyDecisionThroughDB(t *testing.T) {
+	dbDown := errors.New("db down")
+	read := Decision{Starts: []StepState{{Name: "read", DeviceID: "plate-reader-1"}}}
+
+	cases := []struct {
+		name     string
+		decision Decision
+		wantRows []outboxRow
+		wantErr  error
+		setup    func(m sqlmock.Sqlmock)
+	}{
+		{
+			name:     "pending start gets an outbox row",
+			decision: read,
+			wantRows: []outboxRow{{ID: 5, RunID: "run-1", StepName: "read", DeviceID: "plate-reader-1"}},
+			setup: func(m sqlmock.Sqlmock) {
+				m.ExpectExec(`UPDATE steps SET status`).
+					WithArgs(StepRunning, "run-1", "read", StepPending).
+					WillReturnResult(sqlmock.NewResult(0, 1))
+				m.ExpectQuery(`INSERT INTO outbox`).
+					WithArgs("run-1", "read", "plate-reader-1").
+					WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(5))
+				m.ExpectCommit()
+			},
+		},
+		{
+			name:     "step not pending writes no outbox row",
+			decision: read,
+			setup: func(m sqlmock.Sqlmock) {
+				m.ExpectExec(`UPDATE steps SET status`).
+					WithArgs(StepRunning, "run-1", "read", StepPending).
+					WillReturnResult(sqlmock.NewResult(0, 0))
+				m.ExpectCommit()
+			},
+		},
+		{
+			name:     "run finished in the same transaction",
+			decision: Decision{RunStatus: RunCompleted},
+			setup: func(m sqlmock.Sqlmock) {
+				m.ExpectExec(`UPDATE runs SET status`).
+					WithArgs(RunCompleted, "run-1", RunRunning).
+					WillReturnResult(sqlmock.NewResult(0, 1))
+				m.ExpectCommit()
+			},
+		},
+		{
+			name:     "step update fails, nothing is recorded",
+			decision: read,
+			wantErr:  dbDown,
+			setup: func(m sqlmock.Sqlmock) {
+				m.ExpectExec(`UPDATE steps SET status`).
+					WithArgs(StepRunning, "run-1", "read", StepPending).
+					WillReturnError(dbDown)
+			},
+		},
+		{
+			name:     "outbox insert fails, the step stays pending",
+			decision: read,
+			wantErr:  dbDown,
+			setup: func(m sqlmock.Sqlmock) {
+				m.ExpectExec(`UPDATE steps SET status`).
+					WithArgs(StepRunning, "run-1", "read", StepPending).
+					WillReturnResult(sqlmock.NewResult(0, 1))
+				m.ExpectQuery(`INSERT INTO outbox`).
+					WithArgs("run-1", "read", "plate-reader-1").
+					WillReturnError(dbDown)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, dbMock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer func() { _ = db.Close() }()
+
+			dbMock.ExpectBegin()
+			tc.setup(dbMock)
+			if tc.wantErr != nil {
+				dbMock.ExpectRollback()
+			}
+
+			rows, err := pgRepo{db: db}.ApplyDecision(context.Background(), "run-1", tc.decision)
+
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tc.wantRows, rows)
+			require.NoError(t, dbMock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestDrainOutboxThroughDB(t *testing.T) {
+	dbDown := errors.New("db down")
+	rowCols := []string{"id", "run_id", "step_name", "device_id"}
+
+	cases := []struct {
+		name     string
+		rows     [][]driver.Value
+		sendErr  map[int64]error // send fails for these ids
+		wantSent []int64
+		wantErr  error
+		wantOK   bool // commit expected
+	}{
+		{
+			name:     "two rows sent in order, both marked",
+			rows:     [][]driver.Value{{int64(1), "run-1", "read", "plate-reader-1"}, {int64(2), "run-1", "shake", "liquid-handler-1"}},
+			wantSent: []int64{1, 2},
+			wantOK:   true,
+		},
+		{
+			name:     "send fails on the second row, the first stays marked",
+			rows:     [][]driver.Value{{int64(1), "run-1", "read", "plate-reader-1"}, {int64(2), "run-1", "shake", "liquid-handler-1"}},
+			sendErr:  map[int64]error{2: dbDown},
+			wantSent: []int64{1, 2},
+			wantErr:  dbDown,
+			wantOK:   true,
+		},
+		{
+			name:   "nothing waiting",
+			wantOK: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, dbMock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer func() { _ = db.Close() }()
+
+			dbMock.ExpectBegin()
+			rows := sqlmock.NewRows(rowCols)
+			for _, r := range tc.rows {
+				rows.AddRow(r...)
+			}
+			dbMock.ExpectQuery(`FROM outbox`).WithArgs(outboxBatch).WillReturnRows(rows)
+			for _, r := range tc.rows {
+				id := r[0].(int64)
+				if tc.sendErr[id] != nil {
+					break
+				}
+				dbMock.ExpectExec(`UPDATE outbox SET published_at`).
+					WithArgs(id).
+					WillReturnResult(sqlmock.NewResult(0, 1))
+			}
+			dbMock.ExpectCommit()
+
+			var got []int64
+			err = pgRepo{db: db}.DrainOutbox(context.Background(), outboxBatch, func(row outboxRow) error {
+				got = append(got, row.ID)
+				return tc.sendErr[row.ID]
+			})
+
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tc.wantSent, got)
 			require.NoError(t, dbMock.ExpectationsWereMet())
 		})
 	}

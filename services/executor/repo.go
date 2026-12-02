@@ -43,12 +43,28 @@ type stepRepo interface {
 	ListSteps(ctx context.Context, runID string) ([]stepRow, error)
 	ListRunIDs(ctx context.Context) ([]string, error)
 	SetRunStatus(ctx context.Context, runID, from, to string) (bool, error)
-	SetStepStatus(ctx context.Context, runID, stepName, from, to string) (bool, error)
-	// CancelRun cancels a pending or running run and its pending or running steps
-	// in one transaction. It reports false, with no error, when the run is finished
-	// or does not exist.
+	// ApplyDecision writes one decision in a single transaction: each start whose
+	// step is still pending becomes running and gets an outbox row, and the run's
+	// status is set if the decision ends it. It returns the outbox rows it wrote.
+	ApplyDecision(ctx context.Context, runID string, d Decision) ([]outboxRow, error)
+	// DrainOutbox hands up to limit unpublished rows to send, oldest first, and
+	// marks each published once send succeeds. It stops at the first failure, so
+	// commands go out in order.
+	DrainOutbox(ctx context.Context, limit int, send func(outboxRow) error) error
+	// CancelRun cancels a pending or running run, its pending or running steps,
+	// and its unpublished outbox rows, in one transaction. It reports false, with
+	// no error, when the run is finished or does not exist.
 	CancelRun(ctx context.Context, runID string) (bool, error)
 	SetStepResult(ctx context.Context, runID, stepName, to, errMsg, dataRef string) (bool, error)
+}
+
+// outboxRow is one command waiting to be published. The command itself is built
+// from it by the service, so the repo does not know the wire format.
+type outboxRow struct {
+	ID       int64
+	RunID    string
+	StepName string
+	DeviceID string
 }
 
 type pgRepo struct {
@@ -145,7 +161,7 @@ func (r pgRepo) SetRunStatus(ctx context.Context, runID, from, to string) (bool,
 	res, err := r.db.ExecContext(ctx,
 		`UPDATE runs SET status = $1,
 		        started_at  = CASE WHEN $1 = 'running' THEN now() ELSE started_at END,
-		        finished_at = CASE WHEN $1 IN ('completed', 'failed') THEN now() ELSE finished_at END
+		        finished_at = CASE WHEN $1 IN ('completed', 'failed', 'cancelled') THEN now() ELSE finished_at END
 		   WHERE id = $2 AND status = $3`,
 		to, runID, from)
 	if err != nil {
@@ -183,6 +199,12 @@ func (r pgRepo) CancelRun(ctx context.Context, runID string) (bool, error) {
 		StepCancelled, runID, StepPending, StepRunning); err != nil {
 		return false, fmt.Errorf("cancel steps of %s: %w", runID, err)
 	}
+	// Deleted, not marked published: a row marked published would record a command
+	// as sent that never was. A row the relay already sent is no longer pending.
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM outbox WHERE run_id = $1 AND published_at IS NULL`, runID); err != nil {
+		return false, fmt.Errorf("clear outbox of %s: %w", runID, err)
+	}
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("commit: %w", err)
 	}
@@ -203,15 +225,97 @@ func (r pgRepo) SetStepResult(ctx context.Context, runID, stepName, to, errMsg, 
 	return n == 1, err
 }
 
-// SetStepStatus moves a step from one status to another. It reports false if the step was not in `from`.
-func (r pgRepo) SetStepStatus(ctx context.Context, runID, stepName, from, to string) (bool, error) {
-	res, err := r.db.ExecContext(ctx,
-		`UPDATE steps SET status = $1, started_at = CASE WHEN $1 = 'running' THEN now() ELSE NULL END
-		   WHERE run_id = $2 AND name = $3 AND status = $4`,
-		to, runID, stepName, from)
+// ApplyDecision is one transaction, so a step is never marked running without
+// its command being recorded in the outbox.
+func (r pgRepo) ApplyDecision(ctx context.Context, runID string, d Decision) ([]outboxRow, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return false, err
+		return nil, fmt.Errorf("begin: %w", err)
 	}
-	n, err := res.RowsAffected()
-	return n == 1, err
+	defer func() { _ = tx.Rollback() }()
+
+	var rows []outboxRow
+	for _, s := range d.Starts {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE steps SET status = $1, started_at = now()
+			   WHERE run_id = $2 AND name = $3 AND status = $4`,
+			StepRunning, runID, s.Name, StepPending)
+		if err != nil {
+			return nil, fmt.Errorf("start %s: %w", s.Name, err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		if n == 0 {
+			continue
+		}
+		row := outboxRow{RunID: runID, StepName: s.Name, DeviceID: s.DeviceID}
+		if err := tx.QueryRowContext(ctx,
+			`INSERT INTO outbox (run_id, step_name, device_id) VALUES ($1, $2, $3) RETURNING id`,
+			runID, s.Name, s.DeviceID).Scan(&row.ID); err != nil {
+			return nil, fmt.Errorf("outbox %s: %w", s.Name, err)
+		}
+		rows = append(rows, row)
+	}
+	if d.RunStatus != "" {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE runs SET status = $1, finished_at = now()
+			   WHERE id = $2 AND status = $3`,
+			d.RunStatus, runID, RunRunning); err != nil {
+			return nil, fmt.Errorf("finish run %s: %w", runID, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit: %w", err)
+	}
+	return rows, nil
+}
+
+// DrainOutbox locks the batch for the length of the transaction, so two relays
+// never send the same row at once (SKIP LOCKED lets the other one take the rest).
+// If a mark fails, the batch rolls back and its rows are sent again: allowed,
+// since a driver replays a command it has already run.
+func (r pgRepo) DrainOutbox(ctx context.Context, limit int, send func(outboxRow) error) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id, run_id, step_name, device_id FROM outbox
+		   WHERE published_at IS NULL ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED`, limit)
+	if err != nil {
+		return fmt.Errorf("read outbox: %w", err)
+	}
+	var batch []outboxRow
+	for rows.Next() {
+		var row outboxRow
+		if err := rows.Scan(&row.ID, &row.RunID, &row.StepName, &row.DeviceID); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan outbox: %w", err)
+		}
+		batch = append(batch, row)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("read outbox: %w", err)
+	}
+	_ = rows.Close()
+
+	var sendErr error
+	for _, row := range batch {
+		if sendErr = send(row); sendErr != nil {
+			break
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE outbox SET published_at = now() WHERE id = $1`, row.ID); err != nil {
+			return fmt.Errorf("mark outbox %d published: %w", row.ID, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit: %w", err)
+	}
+	return sendErr
 }
