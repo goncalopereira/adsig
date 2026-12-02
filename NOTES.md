@@ -192,3 +192,17 @@ Decisions:
 - **Redelivery:** both durable consumers use `MaxDeliver: -1`, so a command is never dropped. A driver that finds its device busy naks the command with a 10-second delay. A retry waits for the device this way.
 - **Limit of 5 minutes (recorded, not changed):** `AckWait` is 5 minutes. A hang longer than that causes JetStream to redeliver the command while the driver is still working. Each redelivery gets `ErrBusy` and is naked again, so no work is lost, but traffic increases. With the default `HANG_DURATION` of 30 seconds this does not happen.
 - **Limit: 3 attempts per step**, as a constant in the executor, since `workflows.yaml` is given.
+
+### Retry wait (agreed)
+
+A retryable failure or hang within the limit does not restart at once. The step goes back to `pending` with a `retry_at` time 30 seconds ahead, which matches the default `HANG_DURATION`, so a hung instrument has time to free itself before the retry.
+
+While a step is waiting:
+
+- the step is `pending`, and the run stays `running`
+- the scheduler does not see the waiting step, so it is not started early
+- the run is not finished on the strength of the wait
+
+When `retry_at` passes, the relay advances the run, which starts the next attempt under a new job ID. A cancelled run cancels the waiting step and never sends it.
+
+The wait is a fixed constant in the executor, not in `workflows.yaml`, which is given.
