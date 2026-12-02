@@ -65,6 +65,8 @@ use mock and gotestsum
 
 too much time spent on adapter edge cases before starting executor for a best starting point but took too long
 
+API contract is given so can be used in backend services to prevent duplication into similar classes
+
 TODO
 . **Your topology.** What goes between the executor and the drivers: the
    subjects, and any streams and consumers. Who sends what, who acknowledges

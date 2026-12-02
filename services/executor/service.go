@@ -71,11 +71,7 @@ func (e *Executor) Close() {
 
 func (e *Executor) CreateRun(ctx context.Context, workflowName string, steps []StepTemplate) (RunView, error) {
 	runID := "run-" + randomHex(6)
-	inserts := make([]stepInsert, len(steps))
-	for i, s := range steps {
-		inserts[i] = stepInsert{Name: s.Name, DeviceID: s.DeviceID, DependsOn: s.DependsOn}
-	}
-	if err := e.repo.InsertRun(ctx, runID, workflowName, inserts); err != nil {
+	if err := e.repo.InsertRun(ctx, runID, workflowName, steps); err != nil {
 		return RunView{}, err
 	}
 	return e.GetRun(ctx, runID)
@@ -103,18 +99,18 @@ func (e *Executor) CancelRun(ctx context.Context, runID string) (RunView, error)
 }
 
 func (e *Executor) GetRun(ctx context.Context, runID string) (RunView, error) {
-	run, found, err := e.repo.FindRun(ctx, runID)
+	rv, found, err := e.repo.FindRun(ctx, runID)
 	if err != nil {
 		return RunView{}, err
 	}
 	if !found {
 		return RunView{}, ErrRunNotFound
 	}
-	steps, err := e.repo.ListSteps(ctx, runID)
+	rv.Steps, err = e.repo.ListSteps(ctx, runID)
 	if err != nil {
 		return RunView{}, err
 	}
-	return runView(run, steps), nil
+	return rv, nil
 }
 
 func (e *Executor) ListRuns(ctx context.Context) ([]RunView, error) {
@@ -131,31 +127,6 @@ func (e *Executor) ListRuns(ctx context.Context) ([]RunView, error) {
 		runs = append(runs, rv)
 	}
 	return runs, nil
-}
-
-func runView(run runRecord, steps []stepRecord) RunView {
-	rv := RunView{
-		ID:           run.ID,
-		WorkflowName: run.WorkflowName,
-		Status:       run.Status,
-		CreatedAt:    run.CreatedAt,
-		StartedAt:    run.StartedAt,
-		FinishedAt:   run.FinishedAt,
-		Steps:        []StepView{},
-	}
-	for _, s := range steps {
-		rv.Steps = append(rv.Steps, StepView{
-			Name:       s.Name,
-			DeviceID:   s.DeviceID,
-			DependsOn:  s.DependsOn,
-			Status:     s.Status,
-			StartedAt:  s.StartedAt,
-			FinishedAt: s.FinishedAt,
-			Error:      s.Error,
-			DataRef:    s.DataRef,
-		})
-	}
-	return rv
 }
 
 // stepOutcome maps a driver's result status to a step status. ok is false for a

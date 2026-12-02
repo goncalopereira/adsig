@@ -5,46 +5,19 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/lib/pq"
 )
-
-// runRecord and stepRecord are rows as they are stored. The service turns them into the API's views.
-type runRecord struct {
-	ID           string
-	WorkflowName string
-	Status       string
-	CreatedAt    time.Time
-	StartedAt    *time.Time
-	FinishedAt   *time.Time
-}
-
-type stepRecord struct {
-	Name       string
-	DeviceID   string
-	DependsOn  []string
-	Status     string
-	StartedAt  *time.Time
-	FinishedAt *time.Time
-	Error      *string
-	DataRef    *string
-}
-
-// stepInsert is one step of a new run, as the repo stores it.
-type stepInsert struct {
-	Name      string
-	DeviceID  string
-	DependsOn []string
-}
 
 // stepRepo is the database. It runs SQL and nothing else: the service decides
 // which status changes are allowed. The status words written in the SQL below
 // ('running', 'completed', 'failed') must match the Run* and Step* constants in models.go.
 type stepRepo interface {
-	InsertRun(ctx context.Context, runID, workflowName string, steps []stepInsert) error
-	FindRun(ctx context.Context, runID string) (runRecord, bool, error)
-	ListSteps(ctx context.Context, runID string) ([]stepRecord, error)
+	InsertRun(ctx context.Context, runID, workflowName string, steps []StepTemplate) error
+	// FindRun returns the run without its steps. It reports false, with no error,
+	// when there is no run with that id.
+	FindRun(ctx context.Context, runID string) (RunView, bool, error)
+	ListSteps(ctx context.Context, runID string) ([]StepView, error)
 	ListRunIDs(ctx context.Context) ([]string, error)
 	SetRunStatus(ctx context.Context, runID, from, to string) (bool, error)
 	SetStepStatus(ctx context.Context, runID, stepName, from, to string) (bool, error)
@@ -55,7 +28,7 @@ type pgRepo struct {
 	db *sql.DB
 }
 
-func (r pgRepo) InsertRun(ctx context.Context, runID, workflowName string, steps []stepInsert) error {
+func (r pgRepo) InsertRun(ctx context.Context, runID, workflowName string, steps []StepTemplate) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin: %w", err)
@@ -81,22 +54,22 @@ func (r pgRepo) InsertRun(ctx context.Context, runID, workflowName string, steps
 	return nil
 }
 
-// FindRun reports false, with no error, when there is no run with that id.
-func (r pgRepo) FindRun(ctx context.Context, runID string) (runRecord, bool, error) {
-	var run runRecord
+func (r pgRepo) FindRun(ctx context.Context, runID string) (RunView, bool, error) {
+	var run RunView
 	err := r.db.QueryRowContext(ctx,
 		`SELECT id, workflow_name, status, created_at, started_at, finished_at FROM runs WHERE id = $1`,
 		runID).Scan(&run.ID, &run.WorkflowName, &run.Status, &run.CreatedAt, &run.StartedAt, &run.FinishedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return runRecord{}, false, nil
+		return RunView{}, false, nil
 	}
 	if err != nil {
-		return runRecord{}, false, fmt.Errorf("find run %s: %w", runID, err)
+		return RunView{}, false, fmt.Errorf("find run %s: %w", runID, err)
 	}
 	return run, true, nil
 }
 
-func (r pgRepo) ListSteps(ctx context.Context, runID string) ([]stepRecord, error) {
+// ListSteps returns an empty slice, not nil, for a run with no steps, so the API reports [].
+func (r pgRepo) ListSteps(ctx context.Context, runID string) ([]StepView, error) {
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT name, device_id, depends_on, status, started_at, finished_at, error, data_ref
 		   FROM steps WHERE run_id = $1 ORDER BY position`, runID)
@@ -104,9 +77,9 @@ func (r pgRepo) ListSteps(ctx context.Context, runID string) ([]stepRecord, erro
 		return nil, fmt.Errorf("list steps of %s: %w", runID, err)
 	}
 	defer rows.Close()
-	var steps []stepRecord
+	steps := []StepView{}
 	for rows.Next() {
-		var st stepRecord
+		var st StepView
 		var deps pq.StringArray
 		if err := rows.Scan(&st.Name, &st.DeviceID, &deps, &st.Status,
 			&st.StartedAt, &st.FinishedAt, &st.Error, &st.DataRef); err != nil {

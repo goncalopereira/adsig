@@ -14,8 +14,8 @@ import (
 // fakeRepo keeps one run in memory. It only stores and returns rows; the
 // conditional updates mirror the SQL, which decides nothing itself.
 type fakeRepo struct {
-	run       runRecord
-	steps     []stepRecord
+	run       RunView
+	steps     []StepView
 	runErr    error // SetRunStatus fails
 	stepErr   error // SetStepStatus to running fails
 	revertErr error // SetStepStatus to pending fails
@@ -42,18 +42,18 @@ func (f *fakeRepo) SetStepResult(ctx context.Context, runID, stepName, to, errMs
 	return false, nil
 }
 
-func (f *fakeRepo) InsertRun(ctx context.Context, runID, workflowName string, steps []stepInsert) error {
+func (f *fakeRepo) InsertRun(ctx context.Context, runID, workflowName string, steps []StepTemplate) error {
 	return errors.New("not used in this test")
 }
 
-func (f *fakeRepo) FindRun(ctx context.Context, runID string) (runRecord, bool, error) {
+func (f *fakeRepo) FindRun(ctx context.Context, runID string) (RunView, bool, error) {
 	if runID != f.run.ID {
-		return runRecord{}, false, nil
+		return RunView{}, false, nil
 	}
 	return f.run, true, nil
 }
 
-func (f *fakeRepo) ListSteps(ctx context.Context, runID string) ([]stepRecord, error) {
+func (f *fakeRepo) ListSteps(ctx context.Context, runID string) ([]StepView, error) {
 	return f.steps, nil
 }
 
@@ -91,8 +91,8 @@ func (f *fakeRepo) SetStepStatus(ctx context.Context, runID, stepName, from, to 
 
 func TestStartRunDispatchesSingleCommand(t *testing.T) {
 	repo := &fakeRepo{
-		run: runRecord{ID: "run-1", Status: RunPending},
-		steps: []stepRecord{
+		run: RunView{ID: "run-1", Status: RunPending},
+		steps: []StepView{
 			{Name: "read", DeviceID: "plate-reader-1", DependsOn: []string{}, Status: StepPending},
 		},
 	}
