@@ -4,3 +4,10 @@
 >write mocks to driver/instrument/mocks
 write happy path test to driver/instrument
 >use mock ledger in memory
+>show me red adapter unit test for single instrument run
+>show me nats mock
+>use nats mock in adapter test
+>show me store mock
+>use store mock on adapter test
+>show me serve logic for loop
+>write adapter serve red unit test single comamnd
